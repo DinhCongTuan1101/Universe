@@ -9,6 +9,7 @@ import aiPrompts from '../utils/aiPrompts.js';
 import { notFound, badRequest } from '../utils/errors.js';
 import { fromDbDate } from '../utils/dates.js';
 
+// Dữ liệu từ các bảng liên quan cần lấy kèm mỗi công việc
 const TASK_INCLUDE = {
   subject: { select: { id: true, name: true, color: true } },
   classMeeting: { select: { id: true, date: true, startPeriod: true, endPeriod: true, room: true, subject: { select: { name: true } } } },
@@ -17,16 +18,19 @@ const TASK_INCLUDE = {
   _count: { select: { subtasks: { where: { deletedAt: null } } } },
 };
 
+/** Đổi ngày của buổi học liên kết về dạng 'YYYY-MM-DD' cho frontend. */
 function shape(t) {
   return t.classMeeting ? { ...t, classMeeting: { ...t.classMeeting, date: fromDbDate(t.classMeeting.date) } } : t;
 }
 
+/** Tìm công việc cá nhân của chính người dùng. Của người khác => báo "không tìm thấy". */
 async function ownTask(userId, id) {
   const t = await prisma.task.findFirst({ where: { id, userId, groupId: null, deletedAt: null } });
   if (!t) throw notFound('Không tìm thấy công việc');
   return t;
 }
 
+/** Môn học, buổi học, việc cha gửi lên phải thuộc về chính người dùng. */
 async function checkLinks(userId, { subjectId, classMeetingId, parentId }) {
   if (subjectId) {
     const s = await prisma.subject.findFirst({ where: { id: subjectId, userId, deletedAt: null } });
@@ -39,31 +43,56 @@ async function checkLinks(userId, { subjectId, classMeetingId, parentId }) {
   if (parentId) await ownTask(userId, parentId);
 }
 
-async function getAll(userId, q) {
-  const where = { deletedAt: null };
-  const scope = q.includeGroup
-    ? { OR: [{ userId, groupId: null }, { assigneeId: userId, groupId: { not: null }, group: { deletedAt: null } }] }
-    : { userId, groupId: null };
-  const and = [scope];
-  if (q.status) where.status = q.status;
-  if (q.priority) where.priority = q.priority;
-  if (q.subjectId) where.subjectId = q.subjectId;
-  if (q.parentId !== undefined) where.parentId = q.parentId;
-  else if (!q.includeSubtasks) where.parentId = null;
-  if (q.search) and.push({ OR: [{ title: { contains: q.search } }, { description: { contains: q.search } }] });
-  if (q.from || q.to) where.dueAt = { ...(q.from ? { gte: new Date(q.from) } : {}), ...(q.to ? { lte: new Date(q.to) } : {}) };
-  if (q.overdue) and.push({ dueAt: { lt: new Date() }, status: { not: 'DONE' } });
-  where.AND = and;
-  const orderBy =
-    q.sort === 'priority'
-      ? [{ priority: 'desc' }, { dueAt: 'asc' }]
-      : q.sort === 'created'
-        ? [{ createdAt: 'desc' }]
-        : q.sort === 'manual'
-          ? [{ sortOrder: 'asc' }, { createdAt: 'asc' }]
-          : [{ dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }];
-  const rows = await prisma.task.findMany({ where, orderBy, include: TASK_INCLUDE, take: 1000 });
-  return rows.map(shape);
+// Giá trị ?sort=... trên URL -> cách sắp xếp trong MySQL
+const SORT_OPTIONS = {
+  due: [{ dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }], // hạn gần nhất trước, không có hạn xếp cuối
+  priority: [{ priority: 'desc' }, { dueAt: 'asc' }],
+  created: [{ createdAt: 'desc' }],
+  manual: [{ sortOrder: 'asc' }, { createdAt: 'asc' }], // thứ tự tự kéo thả trên Kanban
+};
+
+/** Đổi các bộ lọc trên URL thành điều kiện "where" của Prisma. Bộ lọc nào không gửi lên thì bỏ qua. */
+function buildFilter(userId, query) {
+  const where = { deletedAt: null }; // bỏ qua công việc đã nằm trong thùng rác
+
+  if (query.status) where.status = query.status;
+  if (query.priority) where.priority = query.priority;
+  if (query.subjectId) where.subjectId = query.subjectId;
+
+  // Có gửi parentId: lấy việc con của việc đó. Không gửi: mặc định chỉ lấy việc chính.
+  if (query.parentId !== undefined) where.parentId = query.parentId;
+  else if (!query.includeSubtasks) where.parentId = null;
+
+  if (query.from || query.to) {
+    where.dueAt = {};
+    if (query.from) where.dueAt.gte = new Date(query.from); // gte: lớn hơn hoặc bằng
+    if (query.to) where.dueAt.lte = new Date(query.to); // lte: nhỏ hơn hoặc bằng
+  }
+
+  // Chỉ được xem việc của mình, và việc nhóm được giao cho mình (nếu có yêu cầu)
+  const personalTask = { userId, groupId: null };
+  const assignedGroupTask = { assigneeId: userId, groupId: { not: null }, group: { deletedAt: null } };
+  const visibleTasks = query.includeGroup ? { OR: [personalTask, assignedGroupTask] } : personalTask;
+
+  // Mọi điều kiện trong AND đều phải đúng
+  where.AND = [visibleTasks];
+  if (query.search) {
+    where.AND.push({ OR: [{ title: { contains: query.search } }, { description: { contains: query.search } }] });
+  }
+  if (query.overdue) {
+    where.AND.push({ dueAt: { lt: new Date() }, status: { not: 'DONE' } });
+  }
+  return where;
+}
+
+async function getAll(userId, query) {
+  const tasks = await prisma.task.findMany({
+    where: buildFilter(userId, query),
+    orderBy: SORT_OPTIONS[query.sort] || SORT_OPTIONS.due,
+    include: TASK_INCLUDE,
+    take: 1000,
+  });
+  return tasks.map(shape);
 }
 
 async function getById(userId, id) {
@@ -75,6 +104,7 @@ async function getById(userId, id) {
   return shape(t);
 }
 
+/** Chuyển sang DONE thì ghi thời điểm hoàn thành, chuyển đi thì xóa thời điểm đó. */
 function statusData(status, current) {
   if (!status || status === current) return {};
   return { status, completedAt: status === 'DONE' ? new Date() : null };
@@ -120,6 +150,7 @@ async function reorder(userId, { status, orderedIds }) {
   return { ok: true };
 }
 
+/** Xóa mềm: chỉ ghi thời điểm xóa vào deletedAt nên khôi phục được từ thùng rác. */
 async function remove(userId, id) {
   const t = await ownTask(userId, id);
   const now = new Date();

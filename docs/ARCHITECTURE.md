@@ -46,7 +46,7 @@ Có lỗi ở bất kỳ bước nào → middlewares/errorHandler.js trả về
 | 05 | `req.params`, `req.query`, `req.body`; route tĩnh đặt trước `/:id`; SSR và CSR | `routes/sheetRoutes.js`, `controllers/sheetController.js` |
 | 06 | MVC, CRUD, Model không chứa `req/res` | `routes/noteRoutes.js` → `controllers/noteController.js` → `models/noteModel.js` |
 
-Nên đọc theo thứ tự: `app.js` → bộ ba **note** (gọn nhất) → `middlewares/auth.js` → `middlewares/errorHandler.js`.
+Người mới học nên đọc [LEARNING_GUIDE.md](LEARNING_GUIDE.md) trước: tài liệu đó đi từng bước qua một chức năng CRUD có thật (UniTask).
 
 Phần nằm ngoài các buổi đã học nhưng bắt buộc phải có để giữ nguyên cấu hình và frontend: Prisma (thay cho tệp `.json`), session + bcrypt (đăng nhập), CSRF, multer (upload), zod (kiểm tra dữ liệu).
 

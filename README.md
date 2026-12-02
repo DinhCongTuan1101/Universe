@@ -165,7 +165,7 @@ UniVerse/
 ├── storage/          # file người dùng tải lên – không nằm trong public, truy cập qua API có kiểm tra quyền
 ├── scripts/          # ai-check.js
 ├── tests/            # unit/, api/, fixtures/
-└── docs/             # ARCHITECTURE, PROJECT_PLAN, PROGRESS, BACKUP
+└── docs/             # LEARNING_GUIDE (đọc trước nếu mới học), ARCHITECTURE, PROJECT_PLAN, PROGRESS, BACKUP
 ```
 
 ## 12. Backup & Restore
