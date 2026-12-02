@@ -1,13 +1,15 @@
-'use strict';
 /**
  * Kiểm thử API & luồng nghiệp vụ chính trên database thật.
  * Tự động BỎ QUA nếu chưa kết nối được MySQL (chưa cấu hình DATABASE_URL hoặc chưa chạy migration).
  */
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const { prisma, client, registeredUser, cleanup, dbAvailable, waitFor } = require('../helpers');
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { prisma, client, registeredUser, cleanup, dbAvailable, waitFor } from '../helpers.js';
+import { TaskModel } from '../../models/taskModel.js';
+
+const FIXTURES = path.join(import.meta.dirname, '..', 'fixtures');
 
 let ok = false;
 let A;
@@ -71,6 +73,16 @@ test('auth: đổi mật khẩu', async (t) => {
   assert.equal((await c2.post('/api/v1/auth/login', { email: c.email, password: 'NewPassw0rd' })).status, 200);
 });
 
+test('cài đặt thông báo: lưu một mục không làm mất các mục khác', async (t) => {
+  if (!need(t)) return;
+  const res = await A.patch('/api/v1/users/me/settings', { theme: 'dark', notificationSettings: { groupActivity: false } });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.theme, 'dark');
+  assert.equal(res.body.data.notificationSettings.groupActivity, false);
+  assert.equal(res.body.data.notificationSettings.taskReminders, true);
+  await A.patch('/api/v1/users/me/settings', { notificationSettings: { groupActivity: true } });
+});
+
 test('phân quyền vai trò: Student không vào được API Admin/Moderator', async (t) => {
   if (!need(t)) return;
   assert.equal((await A.get('/api/v1/users')).status, 403);
@@ -81,7 +93,7 @@ test('phân quyền vai trò: Student không vào được API Admin/Moderator',
 // ---------------------------------------------------------------- UniSchedule + KMA
 test('UniSchedule: import KMA (.xls) – preview chưa lưu, confirm mới lưu, sinh đúng buổi học, phát hiện xung đột', async (t) => {
   if (!need(t)) return;
-  const file = fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'kma-anonymized.xls'));
+  const file = fs.readFileSync(path.join(FIXTURES, 'kma-anonymized.xls'));
   const pv = await A.upload('/api/v1/schedules/import/preview', 'file', file, 'tkb.xls');
   assert.equal(pv.status, 200, JSON.stringify(pv.body));
   const p = pv.body.data;
@@ -128,7 +140,7 @@ test('UniSchedule: import KMA (.xls) – preview chưa lưu, confirm mới lưu,
 
 test('UniSchedule: file thiếu cột => 422 với thông báo rõ ràng', async (t) => {
   if (!need(t)) return;
-  const file = fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'kma-missing-column.xls'));
+  const file = fs.readFileSync(path.join(FIXTURES, 'kma-missing-column.xls'));
   const r = await A.upload('/api/v1/schedules/import/preview', 'file', file, 'x.xls');
   assert.equal(r.status, 422);
   assert.match(r.body.message, /Thời gian địa điểm/);
@@ -251,6 +263,19 @@ test('UniTask: tạo, liên kết môn học, Kanban reorder, thống kê, quy�
 });
 
 // ---------------------------------------------------------------- UniAI
+test('Tác vụ nền: nhắc việc đúng một lần khi tới giờ', async (t) => {
+  if (!need(t)) return;
+  const created = await A.post('/api/v1/tasks', { title: 'Việc cần nhắc', remindAt: new Date(Date.now() - 1000).toISOString() });
+  assert.equal(created.status, 201);
+  const { id } = created.body.data;
+
+  // Chỉ xét công việc của test này, không gửi thông báo cho người dùng khác
+  const isDue = async () => (await TaskModel.getDueReminders(new Date())).some((task) => task.id === id);
+  assert.equal(await isDue(), true);
+  await TaskModel.markReminderSent(id, new Date());
+  assert.equal(await isDue(), false);
+});
+
 test('UniAI: chưa cấu hình => 503 rõ ràng, không giả lập câu trả lời, không lưu tin nhắn', async (t) => {
   if (!need(t)) return;
   const st = (await A.get('/api/v1/ai/status')).body.data;

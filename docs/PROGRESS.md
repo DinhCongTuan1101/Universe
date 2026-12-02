@@ -1,11 +1,13 @@
 # Tiến độ UniVerse
 
-Cập nhật: 18/11/2026
+Cập nhật: 02/12/2026
 
 Chú thích: **Done** · **In Progress** · **Not Started** · **Blocked**
 Các mức hoàn thiện: UI Complete · Backend Complete · Database Complete · Integration Complete · Tested · Fully Complete
 
 > **Cập nhật 18/11/2026:** MySQL đã được cấu hình. Migration `20261118000000_init` đã áp dụng (39 bảng), seed chạy thành công, server khởi động với MySQL session store, **47/48 test pass** (1 test skip: chưa có file KMA thật). Giao diện **chưa được kiểm tra trực quan trên trình duyệt** trong phiên này (không có công cụ trình duyệt) – cần người dùng mở thử và báo lỗi nếu có.
+
+> **Cập nhật 02/12/2026 – viết lại cấu trúc backend:** chuyển từ CommonJS + `src/modules` sang ES Modules + MVC (`routes/`, `controllers/`, `models/`, `middlewares/`, `utils/`, `config/`). Frontend, `.env`, database, 177 đường dẫn API giữ nguyên. Đối chiếu phản hồi bản cũ và bản mới: 716 request thường và 28 request AI (giả lập nhà cung cấp) cho kết quả như nhau. **49/50 test pass**, 1 test bỏ qua vì chưa có file KMA thật.
 
 ## Đã kiểm chứng (không cần DB)
 

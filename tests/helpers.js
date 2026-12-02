@@ -1,17 +1,13 @@
-'use strict';
 /**
  * Tiện ích cho bộ test API (dùng database MySQL thật từ DATABASE_URL trong .env).
  * Mỗi lần chạy tạo người dùng với email ngẫu nhiên và XÓA chúng khi kết thúc – không đụng dữ liệu khác.
  */
-process.env.NODE_ENV = 'test';
-process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
-process.env.AI_PROVIDER = ''; // test luôn chạy với AI "chưa cấu hình" – không gọi dịch vụ trả phí
+import './setupEnv.js'; // phải đứng đầu tiên
+import request from 'supertest';
+import app from '../app.js';
+import prisma from '../config/database.js';
+import fileStorage from '../utils/fileStorage.js';
 
-const request = require('supertest');
-const { createApp } = require('../src/app');
-const prisma = require('../src/database/prisma');
-
-const app = createApp();
 const RUN = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 const createdEmails = [];
 
@@ -71,8 +67,7 @@ async function cleanup() {
   const ids = users.map((u) => u.id);
   // File trên đĩa của user test
   const files = await prisma.driveFile.findMany({ where: { userId: { in: ids } }, select: { storedName: true } });
-  const storage = require('../src/services/storage.service');
-  for (const f of files) await storage.remove(f.storedName).catch(() => {});
+  for (const f of files) await fileStorage.remove(f.storedName).catch(() => {});
   await prisma.user.deleteMany({ where: { id: { in: ids } } }); // cascade toàn bộ dữ liệu liên quan
 }
 
@@ -86,4 +81,4 @@ async function waitFor(fn, { timeout = 15000, interval = 300 } = {}) {
   }
 }
 
-module.exports = { app, prisma, client, registeredUser, cleanup, dbAvailable, waitFor, RUN };
+export { app, prisma, client, registeredUser, cleanup, dbAvailable, waitFor, RUN };

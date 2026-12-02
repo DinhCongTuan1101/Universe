@@ -20,7 +20,7 @@ Chức năng dùng chung: Dashboard (dữ liệu thật), Notification Center, U
 
 ## 1. Công nghệ
 
-- **Backend:** Node.js (≥ 22.12, đã kiểm tra trên Node 26) · Express 5 · JavaScript (CommonJS) · Prisma ORM 6 · MySQL 8
+- **Backend:** Node.js (≥ 22.12, đã kiểm tra trên Node 26) · Express 5 · JavaScript (ES Modules) · kiến trúc MVC · Prisma ORM 6 · MySQL 8
 - **Frontend:** HTML5 · CSS3 · Vanilla JavaScript (ES Modules) · Fetch API – không framework
 - **Thư viện:** zod (validation), bcrypt, express-session + express-mysql-session, helmet, express-rate-limit, multer, SheetJS CE 0.20.3 (đọc `.xls` & `.xlsx`), csv-parse, pdf-parse, mammoth, supertest
 - **Kiểm thử:** `node:test` (có sẵn trong Node) + Supertest
@@ -133,7 +133,7 @@ Kiểm tra kết nối (không cần chạy server): `npm run ai:check` – in m
 - Khi chưa có key: giao diện hiển thị "AI chưa được cấu hình", API trả `503 AI_NOT_CONFIGURED`. **Không có câu trả lời giả lập.** Các module khác vẫn hoạt động.
 - Có timeout, rate limit theo người dùng, hạn mức lượt/ngày, giới hạn độ dài vào/ra, ghi nhận token (bảng `AiUsage`).
 - Nội dung tài liệu chỉ được gửi tới AI khi người dùng **chủ động** bấm (tóm tắt, hỏi đáp, tạo quiz, bật embedding).
-- Tên model mặc định nằm duy nhất ở `src/config/index.js` – hãy đổi theo model mà tài khoản của bạn được phép dùng.
+- Tên model mặc định nằm duy nhất ở `config/index.js` – hãy đổi theo model mà tài khoản của bạn được phép dùng.
 
 ## 10. Chạy test
 
@@ -151,22 +151,21 @@ Test API tạo người dùng email ngẫu nhiên `*@test.universe` và xóa ch�
 
 ```
 UniVerse/
-├── src/
-│   ├── app.js / server.js     # tạo Express app / khởi động server + session store + tác vụ nền
-│   ├── routes.js              # gắn router các module vào /api/v1
-│   ├── config/                # đọc & kiểm tra biến môi trường (zod)
-│   ├── database/              # Prisma client dùng chung
-│   ├── middlewares/           # auth, csrf, validate, rate limit, upload, error handler, request log
-│   ├── services/              # AI provider adapter, retrieval (RAG), storage, notification, activity, jobs
-│   ├── utils/                 # lỗi chuẩn, response chuẩn, logger (che dữ liệu nhạy cảm), nhận diện file
-│   └── modules/<module>/      # routes / controller / service / validators của từng phân hệ
-│       └── schedule/importers # Import Adapter: kma.adapter.js, generic.adapter.js, timeText.js
-├── public/                    # frontend tĩnh (index.html, css/, js/core, js/layout, js/pages, js/shared)
-│   └── js/shared/formula.js   # bộ xử lý công thức dùng chung frontend + backend
-├── prisma/                    # schema.prisma, migrations/, seed.js
-├── storage/uploads, avatars   # file người dùng – KHÔNG nằm trong public, truy cập qua API có kiểm tra quyền
-├── tests/                     # unit/, api/, fixtures/
-└── docs/                      # ARCHITECTURE, PROJECT_PLAN, PROGRESS, BACKUP
+├── app.js            # điểm khởi động: cấu hình middleware, gắn router, mở cổng
+├── config/           # index.js (đọc .env), database.js (kết nối MySQL qua Prisma)
+├── routes/           # ánh xạ đường dẫn -> middleware -> hàm controller
+├── controllers/      # nhận req, gọi Model, trả JSON
+├── models/           # đọc/ghi MySQL và quy tắc nghiệp vụ, không chứa req/res
+├── middlewares/      # đăng nhập, phân quyền, CSRF, upload, giới hạn tần suất, ghi log, bắt lỗi
+│   └── validators/   # quy định dữ liệu hợp lệ cho từng chức năng
+├── utils/            # hàm tiện ích: logger, lỗi chuẩn, lưu file, gọi AI, tác vụ nền
+│   └── importers/    # đọc file thời khóa biểu (kmaAdapter.js, genericAdapter.js)
+├── public/           # frontend tĩnh, đóng vai trò View (HTML, CSS, JavaScript)
+├── prisma/           # schema.prisma, migrations/, seed.js
+├── storage/          # file người dùng tải lên – không nằm trong public, truy cập qua API có kiểm tra quyền
+├── scripts/          # ai-check.js
+├── tests/            # unit/, api/, fixtures/
+└── docs/             # ARCHITECTURE, PROJECT_PLAN, PROGRESS, BACKUP
 ```
 
 ## 12. Backup & Restore

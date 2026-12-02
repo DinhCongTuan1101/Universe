@@ -1,8 +1,7 @@
-'use strict';
 /** Kiểm thử bộ xử lý công thức UniSheet theo từng nhóm hàm. */
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const F = require('../../public/js/shared/formula.js');
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as F from '../../public/js/shared/formula.js';
 
 function sheet(cells) {
   const m = new F.SheetModel(Object.fromEntries(Object.entries(cells).map(([k, v]) => [k, { v: String(v) }])));

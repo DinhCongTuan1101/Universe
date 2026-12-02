@@ -1,4 +1,3 @@
-'use strict';
 /**
  * Seed dữ liệu UniVerse – AN TOÀN, KHÔNG xóa/ghi đè dữ liệu đang có:
  *  1. Cấu hình tiết học mặc định 1–10 (sáng 1–5, chiều 6–10) – CHƯA có giờ (không tự đoán giờ học).
@@ -9,14 +8,16 @@
  * Chạy: npm run db:seed
  * Mật khẩu demo: biến SEED_DEMO_PASSWORD (mặc định "Demo@2026" – CHỈ dùng trên máy phát triển).
  */
-const path = require('node:path');
-const fs = require('node:fs');
-const envFile = path.resolve(__dirname, '../.env');
-if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import bcrypt from 'bcrypt';
+import { PrismaClient } from '@prisma/client';
+import { expandDates } from '../utils/scheduleLogic.js';
 
-const bcrypt = require('bcrypt');
-const { PrismaClient } = require('@prisma/client');
-const { expandDates } = require('../src/modules/schedule/schedule.logic');
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const envFile = path.join(__dirname, '..', '.env');
+if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
 
 const prisma = new PrismaClient();
 const DEMO_PASSWORD = process.env.SEED_DEMO_PASSWORD || 'Demo@2026';
@@ -112,14 +113,12 @@ async function seedDemo() {
   void admin;
 }
 
-(async () => {
-  try {
-    await seedClassPeriods();
-    await seedDemo();
-  } catch (err) {
-    console.error('Seed thất bại:', err.message);
-    process.exitCode = 1;
-  } finally {
-    await prisma.$disconnect();
-  }
-})();
+try {
+  await seedClassPeriods();
+  await seedDemo();
+} catch (err) {
+  console.error('Seed thất bại:', err.message);
+  process.exitCode = 1;
+} finally {
+  await prisma.$disconnect();
+}

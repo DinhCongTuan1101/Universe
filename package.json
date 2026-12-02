@@ -2,10 +2,10 @@
   "name": "universe",
   "version": "0.1.0",
   "description": "UniVerse – Student Super App",
-  "main": "src/server.js",
+  "main": "app.js",
   "scripts": {
-    "start": "node src/server.js",
-    "dev": "node --watch src/server.js",
+    "start": "node app.js",
+    "dev": "node --watch app.js",
     "test": "node --test --test-concurrency=1 \"tests/**/*.test.js\"",
     "test:unit": "node --test \"tests/unit/*.test.js\"",
     "db:migrate": "prisma migrate dev",
@@ -18,7 +18,7 @@
   },
   "author": "",
   "license": "UNLICENSED",
-  "type": "commonjs",
+  "type": "module",
   "dependencies": {
     "@prisma/client": "^6.19.3",
     "bcrypt": "^6.0.0",

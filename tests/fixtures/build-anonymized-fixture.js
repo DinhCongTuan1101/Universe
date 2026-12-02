@@ -1,4 +1,3 @@
-'use strict';
 /**
  * Sinh các fixture thời khóa biểu KMA ĐÃ ẨN DANH (không có thông tin cá nhân thật).
  * Mô phỏng cấu trúc file "ThoiKhoaBieuSinhVien.xls": sheet ThoiKhoaBieuSV, phần đầu trang,
@@ -6,10 +5,10 @@
  *
  * Chạy: node tests/fixtures/build-anonymized-fixture.js
  */
-const path = require('node:path');
-const XLSX = require('xlsx');
+import path from 'node:path';
+import XLSX from '../../utils/xlsx.js';
 
-const OUT = __dirname;
+const OUT = import.meta.dirname;
 
 const HEADER_ROWS = [
   ['BAN CƠ YẾU CHÍNH PHỦ', '', '', '', 'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM', '', '', ''],
@@ -88,7 +87,7 @@ function writeSheet(rows, merge, file, sheetName = 'ThoiKhoaBieuSV') {
   XLSX.writeFile(wb, path.join(OUT, file), { bookType: file.endsWith('.xls') ? 'biff8' : 'xlsx', bookSST: true });
 }
 
-function build() {
+export function build() {
   const courseStart = HEADER_ROWS.length;
   writeSheet([...HEADER_ROWS, ...COURSES, ...FOOTER], merges(courseStart), 'kma-anonymized.xls');
   writeSheet([...HEADER_ROWS, ...COURSES, ...FOOTER], merges(courseStart), 'kma-anonymized.xlsx');
@@ -103,9 +102,8 @@ function build() {
   writeSheet(missing, [], 'kma-missing-column.xls');
 }
 
-if (require.main === module) {
+// Chỉ tạo file khi được chạy trực tiếp bằng lệnh node, không chạy khi được import
+if (process.argv[1] === import.meta.filename) {
   build();
   console.log('Đã tạo fixture trong', OUT);
 }
-
-module.exports = { build };

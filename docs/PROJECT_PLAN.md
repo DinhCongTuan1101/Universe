@@ -17,10 +17,10 @@ Kết quả kiểm tra môi trường:
 Quyết định công nghệ chính (giải thích chi tiết trong ARCHITECTURE.md):
 
 - **Express 5**: tự chuyển lỗi của hàm async sang error handler.
-- **Prisma 6.19** thay vì 7/8: Prisma 7+ yêu cầu driver adapter & hướng ESM; Prisma 6 ổn định với CommonJS + MySQL.
+- **Prisma 6.19** thay vì 7/8: Prisma 7+ yêu cầu driver adapter; Prisma 6 ổn định với MySQL.
 - **SheetJS CE 0.20.3** (CDN chính thức, Apache-2.0) để đọc cả `.xls` lẫn `.xlsx`; không dùng bản npm 0.18.5 có lỗ hổng, không dùng ExcelJS (không đọc `.xls`).
 - **pdf-parse 2.x** (theo trang) + **mammoth** cho DOCX.
-- Tự viết nhận diện magic bytes (gói `file-type` chỉ hỗ trợ ESM).
+- Tự viết nhận diện magic bytes (không thêm thư viện `file-type`).
 - Test bằng `node:test` có sẵn + Supertest.
 - Migration đầu tiên sinh bằng `prisma migrate diff` để áp dụng được mà không cần quyền shadow database.
 

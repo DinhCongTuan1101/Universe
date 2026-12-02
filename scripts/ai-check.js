@@ -1,14 +1,13 @@
-'use strict';
 /**
  * Kiểm tra cấu hình & kết nối AI từ dòng lệnh (không cần chạy server, không cần đăng nhập):
  *   npm run ai:check
  * In ra: provider, model đang dùng, danh sách model mà API key được phép dùng, kết quả gọi thử chat & embedding.
  * KHÔNG in API key.
  */
-const ai = require('../src/services/ai/ai.service');
-const config = require('../src/config');
+import { AiModel } from '../models/aiModel.js';
+import config from '../config/index.js';
 
-(async () => {
+async function main() {
   const masked = config.ai.apiKey ? `${config.ai.apiKey.slice(0, 4)}…${config.ai.apiKey.slice(-4)} (${config.ai.apiKey.length} ký tự)` : '(trống)';
   console.log('\n=== UniVerse – kiểm tra AI ===');
   console.log(`AI_PROVIDER        : ${config.ai.provider || '(trống)'}`);
@@ -19,7 +18,7 @@ const config = require('../src/config');
     console.log(`\n✖ ${config.ai.problem}. Sửa file .env rồi chạy lại lệnh này.\n`);
     process.exit(1);
   }
-  const r = await ai.testConnection(null);
+  const r = await AiModel.testConnection(null);
   for (const s of r.steps) {
     if (s.ok) {
       console.log(`\n✔ ${s.name} (${s.ms} ms)`);
@@ -34,7 +33,9 @@ const config = require('../src/config');
   }
   console.log(r.ok ? '\n=> AI sẵn sàng. Khởi động lại server để áp dụng cấu hình.\n' : '\n=> Còn lỗi – xem chi tiết ở trên (thường do API key, tên model hoặc billing).\n');
   process.exit(r.ok ? 0 : 1);
-})().catch((e) => {
+}
+
+main().catch((e) => {
   console.error('Lỗi không mong đợi:', e.message);
   process.exit(1);
 });

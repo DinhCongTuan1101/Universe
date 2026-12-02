@@ -1,24 +1,24 @@
-'use strict';
 /**
  * Kiểm thử parser thời khóa biểu KMA.
  *  - Fixture ẩn danh (luôn chạy): tests/fixtures/kma-*.xls(x) – mô phỏng cấu trúc file thật.
  *  - File thật (nếu có trong tests/fixtures/kma/): chỉ kiểm tra cấu trúc, KHÔNG in thông tin cá nhân.
  */
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const XLSX = require('xlsx');
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import XLSX from '../../utils/xlsx.js';
 
-const { parseScheduleFile } = require('../../src/modules/schedule/importers');
-const { parseTimeLocation, parsePeriodList } = require('../../src/modules/schedule/importers/timeText');
-const { expandSubject, detectConflicts } = require('../../src/modules/schedule/schedule.logic');
+import { parseScheduleFile } from '../../utils/importers/index.js';
+import { parseTimeLocation, parsePeriodList } from '../../utils/importers/timeText.js';
+import { expandSubject, detectConflicts } from '../../utils/scheduleLogic.js';
+import { build } from '../fixtures/build-anonymized-fixture.js';
 
-const FIX = path.join(__dirname, '..', 'fixtures');
+const FIX = path.join(import.meta.dirname, '..', 'fixtures');
 const read = (f) => fs.readFileSync(path.join(FIX, f));
 
 test('fixture ẩn danh tồn tại (chạy build-anonymized-fixture.js nếu thiếu)', () => {
-  if (!fs.existsSync(path.join(FIX, 'kma-anonymized.xls'))) require('../fixtures/build-anonymized-fixture').build();
+  if (!fs.existsSync(path.join(FIX, 'kma-anonymized.xls'))) build();
   assert.ok(fs.existsSync(path.join(FIX, 'kma-anonymized.xls')));
 });
 
