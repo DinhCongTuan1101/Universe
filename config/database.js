@@ -2,12 +2,19 @@
  * Kết nối MySQL qua Prisma. Các Model import prisma từ đây để đọc/ghi dữ liệu.
  * Chỉ tạo MỘT đối tượng PrismaClient dùng chung, tránh mở quá nhiều kết nối.
  */
-import { PrismaClient } from '@prisma/client';
-import config from './index.js';
+import { PrismaClient } from "@prisma/client";
+import config from "./index.js";
+
+let logConfig;
+if (config.isProd) {
+  logConfig = [`error`];
+} else {
+  logConfig = [`warm`, `error`];
+}
 
 const prisma = new PrismaClient({
   datasources: { db: { url: config.databaseUrl } },
-  log: config.isProd ? ['error'] : ['warn', 'error'],
+  log: logConfig,
 });
 
 /** Gửi thử một câu lệnh SQL. Không kết nối được thì ném lỗi. */
