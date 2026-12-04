@@ -37,8 +37,8 @@ const readNumber = (name, defaultValue) => {
   if (!(value > 0)) // Nếu số nguyên value không lớn hơn 0
   {
     errors.push(`${name}: phải là số nguyên dương`); // in lỗi
-    return value;
   }
+  return value;
 }; //-> Hàm đọc dữ liệu dạng số.
 const readBoolean = (name, defaultValue) => {
   if (!env[name]) {

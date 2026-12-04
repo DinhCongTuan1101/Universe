@@ -9,7 +9,7 @@ let logConfig;
 if (config.isProd) {
   logConfig = [`error`];
 } else {
-  logConfig = [`warm`, `error`];
+  logConfig = [`warn`, `error`];
 }
 
 const prisma = new PrismaClient({
