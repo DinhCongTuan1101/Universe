@@ -167,6 +167,38 @@ const ai = {
   dailyRequestLimit: readNumber("AI_DAILY_REQUEST_LIMIT", 100),
 };
 
+// ---------------- Địa chỉ web & Quên mật khẩu ----------------
+// APP_URL dùng để tạo link đặt lại mật khẩu. KHÔNG lấy từ header Host của request,
+// vì kẻ xấu có thể giả header đó để link trong email trỏ sang trang của họ.
+let appUrl = readText("APP_URL", `http://localhost:${port}`).trim();
+appUrl = appUrl.replace(/\/+$/, ""); // bỏ dấu / ở cuối
+if (!/^https?:\/\/[^/]+/i.test(appUrl)) {
+  errors.push("APP_URL: phải có dạng http(s)://ten-mien, ví dụ http://localhost:3000");
+}
+
+const passwordReset = {
+  ttlMinutes: readNumber("PASSWORD_RESET_TTL_MINUTES", 60), // thời hạn của link đặt lại
+};
+
+// ---------------- Email (SMTP, tùy chọn) ----------------
+// Có SMTP_HOST và MAIL_FROM => hệ thống tự gửi link đặt lại mật khẩu qua email.
+// Để trống => yêu cầu quên mật khẩu được chuyển cho Admin xử lý trong trang Quản trị.
+const smtpHost = readText("SMTP_HOST").trim();
+const mailFrom = readText("MAIL_FROM").trim();
+if (smtpHost && !mailFrom) {
+  errors.push("MAIL_FROM: cần khai báo khi đã đặt SMTP_HOST, ví dụ UniVerse <no-reply@ten-mien>");
+}
+
+const mail = {
+  configured: Boolean(smtpHost && mailFrom),
+  host: smtpHost,
+  port: readNumber("SMTP_PORT", 587),
+  secure: readBoolean("SMTP_SECURE", false), // true cho cổng 465, false cho 587 (STARTTLS)
+  user: readText("SMTP_USER").trim(),
+  pass: readText("SMTP_PASS"),
+  from: mailFrom,
+};
+
 // Cấu hình sai thì dừng ngay. Chỉ in TÊN biến, không in giá trị để tránh lộ mật khẩu / API key.
 if (errors.length > 0) {
   console.error("\n[config] Cấu hình môi trường không hợp lệ:");
@@ -180,6 +212,7 @@ const config = {
   isProd: nodeEnv === "production",
   isTest: nodeEnv === "test",
   port,
+  appUrl,
   rootDir,
   publicDir: path.join(rootDir, "public"),
   databaseUrl,
@@ -195,6 +228,8 @@ const config = {
     defaultQuotaBytes: storageQuotaMb * 1024 * 1024,
   },
   ai,
+  mail,
+  passwordReset,
   logLevel,
 };
 

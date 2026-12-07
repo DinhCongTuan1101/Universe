@@ -24,6 +24,7 @@ import { errorHandler, notFoundApi } from "./middlewares/errorHandler.js";
 import systemRoutes from "./routes/systemRoutes.js";
 import authRoutes from "./routes/authRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
+import adminRoutes from "./routes/adminRoutes.js";
 import dashboardRoutes from "./routes/dashboardRoutes.js";
 import scheduleRoutes from "./routes/scheduleRoutes.js";
 import driveRoutes from "./routes/driveRoutes.js";
@@ -96,6 +97,7 @@ app.use("/api/v1", apiLimiter, loadUser, verifyCsrf); //Đăng ký ba Middleware
 app.use("/api/v1/system", systemRoutes);
 app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/users", userRoutes);
+app.use("/api/v1/admin", adminRoutes); // Quản trị (chỉ Admin)
 app.use("/api/v1/dashboard", dashboardRoutes);
 app.use("/api/v1/schedules", scheduleRoutes); // UniSchedule
 app.use("/api/v1/drive", driveRoutes); // UniDrive

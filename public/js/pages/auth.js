@@ -46,41 +46,41 @@ export function mount(container, { meta }) {
     !isLogin ? field('Họ và tên', fullName) : null,
     field('Email', email),
     field('Mật khẩu', h('div', { style: { position: 'relative' } }, password, toggle)),
+    isLogin ? h('div', { class: 'mb-16', style: { textAlign: 'right', marginTop: '-6px' } }, h('a', { href: '/forgot-password', class: 'small' }, 'Quên mật khẩu?')) : null,
     submit
   );
 
-  const features = [
-    ['calendar', 'Nhập TKB KMA'],
-    ['folder', 'Lưu trữ tài liệu'],
-    ['note', 'Ghi chú khối'],
-    ['task', 'Kanban & deadline'],
-    ['sparkles', 'Trợ lý AI'],
-    ['users', 'Học nhóm'],
-  ];
-
   container.append(
+    authLayout({
+      title: isLogin ? 'Đăng nhập' : 'Tạo tài khoản',
+      subtitle: isLogin ? 'Tiếp tục hành trình học tập của bạn.' : 'Miễn phí, chỉ mất 30 giây.',
+      content: form,
+      footer: h('p', { class: 'center muted mt-16' }, isLogin ? 'Chưa có tài khoản? ' : 'Đã có tài khoản? ', h('a', { href: isLogin ? '/register' : '/login' }, isLogin ? 'Đăng ký ngay' : 'Đăng nhập')),
+    })
+  );
+}
+
+const FEATURES = [
+  ['calendar', 'Nhập TKB KMA'],
+  ['folder', 'Lưu trữ tài liệu'],
+  ['note', 'Ghi chú khối'],
+  ['task', 'Kanban & deadline'],
+  ['sparkles', 'Trợ lý AI'],
+  ['users', 'Học nhóm'],
+];
+
+/** Khung chung của các trang đăng nhập / đăng ký / quên mật khẩu: giới thiệu bên trái, form bên phải. */
+export function authLayout({ title, subtitle, content, footer }) {
+  return h(
+    'div',
+    { class: 'auth-page' },
     h(
-      'div',
-      { class: 'auth-page' },
-      h(
-        'section',
-        { class: 'auth-hero' },
-        h('div', { class: 'row gap-12' }, h('span', { class: 'brand-logo' }, icon('logo')), h('span', { class: 'brand-name', style: { color: '#fff' } }, 'UniVerse')),
-        h('div', {}, h('h1', {}, 'Mọi công cụ học tập của sinh viên, trong một không gian.'), h('p', {}, 'Thời khóa biểu, tài liệu, ghi chú, bảng tính, công việc, AI, quiz, nhóm học tập và cộng đồng chia sẻ – liên kết với nhau.')),
-        h('div', { class: 'auth-features' }, features.map(([ic, t]) => h('div', { class: 'auth-feature' }, icon(ic), t)))
-      ),
-      h(
-        'section',
-        { class: 'auth-form-wrap' },
-        h(
-          'div',
-          { class: 'auth-card' },
-          h('h2', {}, isLogin ? 'Đăng nhập' : 'Tạo tài khoản'),
-          h('p', { class: 'muted mb-16' }, isLogin ? 'Tiếp tục hành trình học tập của bạn.' : 'Miễn phí, chỉ mất 30 giây.'),
-          form,
-          h('p', { class: 'center muted mt-16' }, isLogin ? 'Chưa có tài khoản? ' : 'Đã có tài khoản? ', h('a', { href: isLogin ? '/register' : '/login' }, isLogin ? 'Đăng ký ngay' : 'Đăng nhập'))
-        )
-      )
-    )
+      'section',
+      { class: 'auth-hero' },
+      h('div', { class: 'row gap-12' }, h('span', { class: 'brand-logo' }, icon('logo')), h('span', { class: 'brand-name', style: { color: '#fff' } }, 'UniVerse')),
+      h('div', {}, h('h1', {}, 'Mọi công cụ học tập của sinh viên, trong một không gian.'), h('p', {}, 'Thời khóa biểu, tài liệu, ghi chú, bảng tính, công việc, AI, quiz, nhóm học tập và cộng đồng chia sẻ – liên kết với nhau.')),
+      h('div', { class: 'auth-features' }, FEATURES.map(([ic, text]) => h('div', { class: 'auth-feature' }, icon(ic), text)))
+    ),
+    h('section', { class: 'auth-form-wrap' }, h('div', { class: 'auth-card' }, h('h2', {}, title), h('p', { class: 'muted mb-16' }, subtitle), content, footer || null))
   );
 }

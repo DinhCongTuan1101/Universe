@@ -29,7 +29,13 @@ export const validateSettings = validate({
 
 export const validateLookup = validate({ query: z.object({ email: emailText }) });
 
-export const validateUserList = validate({ query: pagination.extend({ q: searchText }) });
+export const validateUserList = validate({
+  query: pagination.extend({
+    q: searchText,
+    role: z.enum(['STUDENT', 'MODERATOR', 'ADMIN']).optional().catch(undefined), // giá trị lạ => bỏ lọc
+    status: z.enum(['active', 'locked']).optional().catch(undefined),
+  }),
+});
 
 export const validateAdminUpdateUser = validate({
   params: idParams,

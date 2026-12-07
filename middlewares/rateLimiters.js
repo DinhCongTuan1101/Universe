@@ -34,6 +34,14 @@ export const authLimiter = createLimiter({
   message: 'Bạn đã thử đăng nhập/đăng ký quá nhiều lần. Vui lòng đợi 15 phút.',
 });
 
+// Quên mật khẩu: mỗi IP tối đa 5 lần / 15 phút (chống spam email và spam yêu cầu tới Admin)
+export const forgotPasswordLimiter = createLimiter({
+  windowMs: FIFTEEN_MINUTES,
+  limit: 5,
+  keyGenerator: byIp,
+  message: 'Bạn đã gửi quá nhiều yêu cầu quên mật khẩu. Vui lòng đợi 15 phút.',
+});
+
 export const sensitiveLimiter = createLimiter({
   windowMs: FIFTEEN_MINUTES,
   limit: 10,

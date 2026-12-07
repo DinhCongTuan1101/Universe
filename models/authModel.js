@@ -13,10 +13,27 @@ const BCRYPT_ROUNDS = config.isTest ? 4 : 12;
 // Hash giả để so sánh khi email không tồn tại => thời gian phản hồi tương đương, tránh dò email.
 const DUMMY_HASH = bcrypt.hashSync('universe-dummy-password', BCRYPT_ROUNDS);
 
+/** Mã hóa mật khẩu một chiều bằng bcrypt trước khi lưu vào database. */
+function hashPassword(password) {
+  return bcrypt.hash(password, BCRYPT_ROUNDS);
+}
+
+/**
+ * Đăng xuất người dùng khỏi mọi thiết bị: xóa phiên trong bảng sessions và bảng UserSession.
+ * Truyền `db` là transaction (tx) để chạy chung với thao tác khác. Trả về số phiên đã xóa.
+ */
+async function revokeAllSessions(userId, db = prisma) {
+  const sessions = await db.userSession.findMany({ where: { userId }, select: { sid: true } });
+  const sids = sessions.map((s) => s.sid);
+  await db.session.deleteMany({ where: { session_id: { in: sids } } });
+  await db.userSession.deleteMany({ where: { userId } });
+  return sids.length;
+}
+
 async function register({ email, password, fullName }) {
   const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } });
   if (existing) throw conflict('Email này đã được đăng ký');
-  const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+  const passwordHash = await hashPassword(password);
   const user = await prisma.user.create({
     data: { email, passwordHash, fullName, storageQuota: BigInt(config.storage.defaultQuotaBytes) },
     select: PUBLIC_USER_SELECT,
@@ -57,7 +74,7 @@ async function changePassword(userId, { currentPassword, newPassword }, currentS
   if (!user) throw notFound();
   const ok = await bcrypt.compare(currentPassword, user.passwordHash);
   if (!ok) throw badRequest('Mật khẩu hiện tại không đúng');
-  const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+  const passwordHash = await hashPassword(newPassword);
   // Đổi mật khẩu => đăng xuất mọi thiết bị khác (transaction để dữ liệu nhất quán).
   const others = await prisma.userSession.findMany({ where: { userId, NOT: { sid: currentSid } }, select: { sid: true } });
   const sids = others.map((s) => s.sid);
@@ -102,4 +119,4 @@ async function revokeSession(userId, id, currentSid) {
   ]);
 }
 
-export const AuthModel = { register, verifyCredentials, recordSession, touchSession, forgetSession, changePassword, listSessions, revokeSession };
+export const AuthModel = { hashPassword, revokeAllSessions, register,verifyCredentials, recordSession, touchSession, forgetSession, changePassword, listSessions, revokeSession };

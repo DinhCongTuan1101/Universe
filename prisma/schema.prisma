@@ -43,6 +43,7 @@ model User {
   updatedAt            DateTime  @updatedAt
 
   userSessions    UserSession[]
+  passwordResets  PasswordReset[]
   semesters       Semester[]
   subjects        Subject[]
   classMeetings   ClassMeeting[]
@@ -98,6 +99,38 @@ model UserSession {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+}
+
+// Quên mật khẩu:
+//   PENDING   – người dùng đã gửi yêu cầu, chờ Admin xử lý (khi chưa cấu hình email)
+//   ISSUED    – đã tạo link đặt lại (gửi qua email hoặc Admin gửi tay), còn dùng được tới expiresAt
+//   USED      – link đã được dùng để đặt mật khẩu mới
+//   CANCELLED – bị hủy (Admin hủy, hoặc đã có link mới hơn / mật khẩu đã được đặt lại)
+enum PasswordResetStatus {
+  PENDING
+  ISSUED
+  USED
+  CANCELLED
+}
+
+model PasswordReset {
+  id         Int                 @id @default(autoincrement())
+  userId     Int
+  status     PasswordResetStatus @default(PENDING)
+  // Chỉ lưu SHA-256 của mã, KHÔNG lưu mã gốc => lộ database cũng không dùng được link
+  tokenHash  String?             @unique @db.Char(64)
+  expiresAt  DateTime?
+  issuedById Int? // Admin đã tạo link; null = hệ thống tự gửi email
+  issuedAt   DateTime?
+  emailed    Boolean             @default(false)
+  usedAt     DateTime?
+  requestIp  String?             @db.VarChar(64)
+  createdAt  DateTime            @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([status, createdAt])
 }
 
 // ----------------------------- UNISCHEDULE -----------------------------

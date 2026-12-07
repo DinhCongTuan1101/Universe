@@ -22,7 +22,7 @@ Chức năng dùng chung: Dashboard (dữ liệu thật), Notification Center, U
 
 - **Backend:** Node.js (≥ 22.12, đã kiểm tra trên Node 26) · Express 5 · JavaScript (ES Modules) · kiến trúc MVC · Prisma ORM 6 · MySQL 8
 - **Frontend:** HTML5 · CSS3 · Vanilla JavaScript (ES Modules) · Fetch API – không framework
-- **Thư viện:** zod (validation), bcrypt, express-session + express-mysql-session, helmet, express-rate-limit, multer, SheetJS CE 0.20.3 (đọc `.xls` & `.xlsx`), csv-parse, pdf-parse, mammoth, supertest
+- **Thư viện:** zod (validation), bcrypt, express-session + express-mysql-session, helmet, express-rate-limit, multer, nodemailer (gửi email), SheetJS CE 0.20.3 (đọc `.xls` & `.xlsx`), csv-parse, pdf-parse, mammoth, supertest
 - **Kiểm thử:** `node:test` (có sẵn trong Node) + Supertest
 
 > **Vì sao SheetJS từ cdn.sheetjs.com?** Bản `xlsx` trên npm (0.18.5) đã cũ và có lỗ hổng bảo mật đã công bố. SheetJS Community Edition 0.20.3 (giấy phép Apache-2.0) chỉ phát hành qua CDN chính thức – `package.json` trỏ thẳng tới tarball đó. ExcelJS **không** đọc được `.xls` nên không được dùng.
@@ -74,6 +74,7 @@ Các biến quan trọng:
 | `PORT` | Mặc định `3000` |
 | `UPLOAD_MAX_MB`, `USER_STORAGE_QUOTA_MB` | Giới hạn upload & dung lượng mỗi người dùng |
 | `AI_*` | Xem mục 9 |
+| `APP_URL`, `SMTP_*`, `MAIL_FROM` | Quên mật khẩu & gửi email – xem mục 9b |
 
 `.env` đã nằm trong `.gitignore` – **không commit file này**.
 
@@ -134,6 +135,34 @@ Kiểm tra kết nối (không cần chạy server): `npm run ai:check` – in m
 - Có timeout, rate limit theo người dùng, hạn mức lượt/ngày, giới hạn độ dài vào/ra, ghi nhận token (bảng `AiUsage`).
 - Nội dung tài liệu chỉ được gửi tới AI khi người dùng **chủ động** bấm (tóm tắt, hỏi đáp, tạo quiz, bật embedding).
 - Tên model mặc định nằm duy nhất ở `config/index.js` – hãy đổi theo model mà tài khoản của bạn được phép dùng.
+
+## 9b. Quên mật khẩu & trang Quản trị
+
+Người dùng bấm **Quên mật khẩu?** ở trang đăng nhập và nhập email. Có 2 cách xử lý, tự chọn theo cấu hình:
+
+| Cấu hình | Điều gì xảy ra |
+|---|---|
+| **Có** `SMTP_HOST` + `MAIL_FROM` | Hệ thống tự gửi link đặt lại mật khẩu vào email. Gửi lỗi => chuyển sang cách bên dưới. |
+| **Không** có SMTP | Yêu cầu chờ trong **Quản trị → Quên mật khẩu**, các Admin nhận thông báo. Admin xác minh chủ tài khoản, bấm **Tạo link** rồi gửi link cho người dùng (Zalo, Messenger...). |
+
+```env
+APP_URL=http://localhost:3000     # địa chỉ người dùng mở web – dùng để tạo link
+PASSWORD_RESET_TTL_MINUTES=60     # thời hạn link
+# Gmail: bật xác minh 2 bước rồi tạo "App Password" tại https://myaccount.google.com/apppasswords
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=dia-chi@gmail.com
+SMTP_PASS=app-password-16-ky-tu
+MAIL_FROM="UniVerse <dia-chi@gmail.com>"
+```
+
+- Link chỉ dùng **1 lần**, có hạn; tạo link mới thì link cũ bị hủy. Database chỉ lưu SHA-256 của mã, không lưu mã gốc.
+- Đặt lại thành công => tài khoản bị **đăng xuất khỏi mọi thiết bị**.
+- API quên mật khẩu luôn trả cùng một câu, không cho biết email có tồn tại hay không. Giới hạn 5 lần / 15 phút / IP.
+- Admin cũng có thể tạo link cho bất kỳ ai (nút chìa khóa ở tab **Người dùng**), kể cả khi họ chưa gửi yêu cầu.
+
+Trang **Quản trị** (`/admin`, chỉ Admin) gồm: **Tổng quan** (số người dùng, đăng ký mới, đăng nhập 24 giờ, tài khoản bị khóa, số file/ghi chú/công việc/bài viết, việc cần xử lý), **Người dùng** (tìm, lọc theo vai trò/trạng thái, phân trang, đổi vai trò, khóa/mở khóa, tạo link đặt lại mật khẩu), **Quên mật khẩu**, **Hệ thống** (kết nối AI, cấu hình tiết học).
 
 ## 10. Chạy test
 

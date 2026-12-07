@@ -301,7 +301,7 @@ async function toggleNotifications() {
                 if (n.link) navigate(n.link);
               },
             },
-            h('div', { class: 'icon-box sm' }, icon(n.type.startsWith('task') ? 'clock' : n.type.startsWith('group') ? 'users' : n.type.startsWith('share') ? 'share' : 'file')),
+            h('div', { class: 'icon-box sm' }, icon(n.type.startsWith('task') ? 'clock' : n.type.startsWith('group') ? 'users' : n.type.startsWith('share') ? 'share' : n.type.startsWith('admin') ? 'key' : 'file')),
             h('div', { class: 'grow' }, h('div', { class: 'bold small' }, n.title), n.body ? h('div', { class: 'small muted' }, n.body) : null, h('div', { class: 'tiny faint' }, relativeTime(n.createdAt))),
             h(
               'div',

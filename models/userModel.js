@@ -9,6 +9,7 @@ import { detectFileType } from '../utils/fileType.js';
 import { badRequest, notFound } from '../utils/errors.js';
 import { NotificationModel } from './notificationModel.js';
 import { ActivityModel } from './activityModel.js';
+import { AuthModel } from './authModel.js';
 
 // Các cột được phép trả về cho client (KHÔNG có passwordHash)
 export const PUBLIC_USER_SELECT = {
@@ -100,9 +101,15 @@ async function lookupByEmail(email) {
   return user;
 }
 
-async function adminList({ page, pageSize, q }) {
-  const where = q ? { OR: [{ email: { contains: q } }, { fullName: { contains: q } }] } : {};
-  const [items, total] = await Promise.all([
+/** Danh sách người dùng cho Admin: tìm theo tên/email, lọc theo vai trò và trạng thái, phân trang. */
+async function adminList({ page, pageSize, q, role, status }) {
+  const where = {};
+  if (q) where.OR = [{ email: { contains: q } }, { fullName: { contains: q } }];
+  if (role) where.role = role;
+  if (status === 'active') where.isActive = true;
+  if (status === 'locked') where.isActive = false;
+
+  const [users, total] = await Promise.all([
     prisma.user.findMany({
       where,
       select: { id: true, email: true, fullName: true, role: true, isActive: true, isDemo: true, createdAt: true, lastLoginAt: true },
@@ -112,6 +119,15 @@ async function adminList({ page, pageSize, q }) {
     }),
     prisma.user.count({ where }),
   ]);
+
+  // Đánh dấu người đang chờ Admin hỗ trợ quên mật khẩu
+  const pending = await prisma.passwordReset.findMany({
+    where: { userId: { in: users.map((u) => u.id) }, status: 'PENDING' },
+    select: { userId: true },
+  });
+  const pendingIds = new Set(pending.map((p) => p.userId));
+  const items = users.map((u) => ({ ...u, pendingPasswordReset: pendingIds.has(u.id) }));
+
   return { items, total, page, pageSize };
 }
 
@@ -126,11 +142,7 @@ async function adminUpdate(adminId, userId, data) {
   });
   if (data.isActive === false) {
     // Khóa tài khoản => thu hồi mọi phiên đăng nhập
-    const sessions = await prisma.userSession.findMany({ where: { userId }, select: { sid: true } });
-    await prisma.$transaction([
-      prisma.session.deleteMany({ where: { session_id: { in: sessions.map((s) => s.sid) } } }),
-      prisma.userSession.deleteMany({ where: { userId } }),
-    ]);
+    await prisma.$transaction((tx) => AuthModel.revokeAllSessions(userId, tx));
   }
   await ActivityModel.log(adminId, 'admin.user_update', `Cập nhật tài khoản ${user.email}`, { entityType: 'USER', entityId: userId, metadata: data });
   return user;

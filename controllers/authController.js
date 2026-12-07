@@ -1,7 +1,9 @@
 /** Đăng ký, đăng nhập, phiên làm việc – tầng Controller: nhận req, gọi Model, trả JSON về cho frontend. */
 import config from '../config/index.js';
 import { AuthModel } from '../models/authModel.js';
+import { PasswordResetModel } from '../models/passwordResetModel.js';
 import { getCsrfToken } from '../middlewares/csrf.js';
+import logger from '../utils/logger.js';
 
 // express-session dùng callback. Bọc callback vào Promise để dùng được với await.
 const regenerateSession = (req) =>
@@ -72,6 +74,34 @@ export const logout = async (req, res) => {
 export const changePassword = async (req, res) => {
   const result = await AuthModel.changePassword(req.user.id, req.body, req.sessionID);
   res.status(200).json({ success: true, message: 'Đổi mật khẩu thành công', data: result });
+};
+
+// POST /api/v1/auth/forgot-password
+// Luôn trả CÙNG một câu, dù email có tồn tại hay không => không ai dò được email nào đã đăng ký.
+// Không chờ xử lý xong (gửi email có thể mất vài giây) để thời gian phản hồi cũng không để lộ gì.
+export const forgotPassword = (req, res) => {
+  PasswordResetModel.request(req.body.email, req.ip).catch((error) => {
+    logger.error('Lỗi xử lý yêu cầu quên mật khẩu', { error: error.message });
+  });
+  res.status(200).json({
+    success: true,
+    message: 'Nếu email đã được đăng ký, bạn sẽ nhận được link đặt lại mật khẩu qua email hoặc được quản trị viên liên hệ hỗ trợ.',
+    data: null,
+  });
+};
+
+// POST /api/v1/auth/reset-password/check – link còn dùng được không?
+export const checkResetToken = async (req, res) => {
+  const info = await PasswordResetModel.check(req.body.token);
+  res.status(200).json({ success: true, message: 'Link hợp lệ', data: info });
+};
+
+// POST /api/v1/auth/reset-password – đặt mật khẩu mới
+export const resetPassword = async (req, res) => {
+  const result = await PasswordResetModel.resetPassword(req.body.token, req.body.newPassword);
+  // Mọi phiên đăng nhập (kể cả phiên của trình duyệt này) đã bị xóa => xóa luôn cookie
+  res.clearCookie(config.session.cookieName, { httpOnly: true, sameSite: 'lax', secure: config.isProd });
+  res.status(200).json({ success: true, message: 'Đã đặt mật khẩu mới. Hãy đăng nhập lại.', data: result });
 };
 
 // GET /api/v1/auth/sessions – các thiết bị đang đăng nhập

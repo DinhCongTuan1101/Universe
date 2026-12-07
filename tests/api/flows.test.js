@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { prisma, client, registeredUser, cleanup, dbAvailable, waitFor } from '../helpers.js';
 import { TaskModel } from '../../models/taskModel.js';
+import { useTransport } from '../../utils/mailer.js';
 
 const FIXTURES = path.join(import.meta.dirname, '..', 'fixtures');
 
@@ -412,6 +413,146 @@ test('Notification Center, Favorites, Recently Viewed, Dashboard dùng dữ li�
   }
   assert.equal((await B.post('/api/v1/notifications/read-all')).status, 200);
   assert.equal((await B.get('/api/v1/notifications/unread-count')).body.data.unreadCount, 0);
+});
+
+// ---------------------------------------------------------------- Quên mật khẩu & Quản trị
+async function adminUser(name) {
+  const c = await registeredUser(name);
+  await prisma.user.update({ where: { id: c.user.id }, data: { role: 'ADMIN' } });
+  return c;
+}
+
+const latestReset = (userId) => prisma.passwordReset.findFirst({ where: { userId }, orderBy: { id: 'desc' } });
+const tokenFromLink = (link) => new URL(link).hash.replace('#token=', '');
+
+test('Quản trị: chỉ Admin xem được số liệu; lọc người dùng theo vai trò', async (t) => {
+  if (!need(t)) return;
+  assert.equal((await A.get('/api/v1/admin/stats')).status, 403);
+  assert.equal((await A.get('/api/v1/admin/password-resets')).status, 403);
+  assert.equal((await A.post(`/api/v1/admin/users/${B.user.id}/password-reset`, {})).status, 403);
+
+  const admin = await adminUser('admin1');
+  const stats = await admin.get('/api/v1/admin/stats');
+  assert.equal(stats.status, 200);
+  assert.ok(stats.body.data.users.total >= 3);
+  assert.ok(stats.body.data.users.byRole.ADMIN >= 1);
+  assert.equal(stats.body.data.mail.configured, false);
+
+  const admins = (await admin.get(`/api/v1/users?role=ADMIN&q=${encodeURIComponent(admin.email)}`)).body.data;
+  assert.deepEqual(admins.items.map((u) => u.id), [admin.user.id]);
+  const students = (await admin.get(`/api/v1/users?role=STUDENT&q=${encodeURIComponent(admin.email)}`)).body.data;
+  assert.equal(students.total, 0);
+});
+
+test('Quên mật khẩu (chưa có email): không lộ email, Admin tạo link, link dùng 1 lần, đăng xuất mọi thiết bị', async (t) => {
+  if (!need(t)) return;
+  const admin = await adminUser('admin2');
+  const user = await registeredUser('forgot');
+  const guest = await client();
+
+  // Email có hay không đều nhận cùng một câu trả lời
+  const unknown = await guest.post('/api/v1/auth/forgot-password', { email: 'khong-ton-tai@test.universe' });
+  const known = await guest.post('/api/v1/auth/forgot-password', { email: user.email });
+  assert.equal(unknown.status, 200);
+  assert.equal(known.status, 200);
+  assert.equal(unknown.body.message, known.body.message);
+
+  const pending = await waitFor(async () => {
+    const r = await latestReset(user.user.id);
+    return r?.status === 'PENDING' ? r : null;
+  });
+  // Gửi lại ngay => không tạo thêm yêu cầu (chống spam)
+  await guest.post('/api/v1/auth/forgot-password', { email: user.email });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await prisma.passwordReset.count({ where: { userId: user.user.id } }), 1);
+
+  // Admin được báo và thấy yêu cầu
+  const notes = (await admin.get('/api/v1/notifications')).body.data.items;
+  assert.ok(notes.some((n) => n.type === 'admin.password_reset'));
+  const list = (await admin.get('/api/v1/admin/password-resets?status=PENDING&pageSize=100')).body.data;
+  assert.ok(list.items.some((r) => r.id === pending.id));
+  assert.ok(list.items.every((r) => r.tokenHash === undefined), 'không bao giờ trả tokenHash');
+  const users = (await admin.get(`/api/v1/users?q=${encodeURIComponent(user.email)}`)).body.data;
+  assert.equal(users.items[0].pendingPasswordReset, true);
+
+  // Admin tạo link: xử lý luôn yêu cầu đang chờ
+  const first = await admin.post(`/api/v1/admin/users/${user.user.id}/password-reset`, {});
+  assert.equal(first.status, 201);
+  assert.equal(first.headers['cache-control'], 'no-store');
+  assert.match(first.body.data.link, /\/reset-password#token=[A-Za-z0-9_-]{43}$/);
+  assert.equal((await prisma.passwordReset.findUnique({ where: { id: pending.id } })).status, 'ISSUED');
+
+  // Tạo link mới => link cũ hết hiệu lực
+  const second = await admin.post(`/api/v1/admin/users/${user.user.id}/password-reset`, {});
+  const oldToken = tokenFromLink(first.body.data.link);
+  const token = tokenFromLink(second.body.data.link);
+  assert.equal((await guest.post('/api/v1/auth/reset-password/check', { token: oldToken })).body.code, 'RESET_LINK_INVALID');
+  const check = await guest.post('/api/v1/auth/reset-password/check', { token });
+  assert.equal(check.status, 200);
+  assert.equal(check.body.data.email, user.email);
+
+  // Mật khẩu yếu => 422; hợp lệ => đổi mật khẩu, phiên cũ bị đăng xuất
+  assert.equal((await guest.post('/api/v1/auth/reset-password', { token, newPassword: '123' })).status, 422);
+  assert.ok((await prisma.userSession.count({ where: { userId: user.user.id } })) > 0);
+  const reset = await guest.post('/api/v1/auth/reset-password', { token, newPassword: 'MoiDoiPass9' });
+  assert.equal(reset.status, 200);
+  // Khi test, session lưu trong RAM (xem middlewares/session.js) nên không thử bằng HTTP được;
+  // kiểm tra bảng UserSession – khi chạy thật, bảng sessions trong MySQL cũng bị xóa cùng lúc.
+  assert.equal(await prisma.userSession.count({ where: { userId: user.user.id } }), 0, 'mọi phiên đăng nhập đã bị thu hồi');
+
+  // Link chỉ dùng 1 lần
+  const reuse = await guest.post('/api/v1/auth/reset-password', { token, newPassword: 'KhacNua123' });
+  assert.equal(reuse.status, 400);
+  assert.equal(reuse.body.code, 'RESET_LINK_INVALID');
+
+  const login = await client();
+  assert.equal((await login.post('/api/v1/auth/login', { email: user.email, password: 'Passw0rd!x' })).status, 401);
+  assert.equal((await login.post('/api/v1/auth/login', { email: user.email, password: 'MoiDoiPass9' })).status, 200);
+});
+
+test('Quên mật khẩu: link hết hạn không dùng được; Admin hủy yêu cầu; không tạo link cho tài khoản bị khóa', async (t) => {
+  if (!need(t)) return;
+  const admin = await adminUser('admin3');
+  const user = await registeredUser('expired');
+  const guest = await client();
+
+  const issued = (await admin.post(`/api/v1/admin/users/${user.user.id}/password-reset`, {})).body.data;
+  await prisma.passwordReset.update({ where: { id: issued.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+  const r = await guest.post('/api/v1/auth/reset-password', { token: tokenFromLink(issued.link), newPassword: 'MoiDoiPass9' });
+  assert.equal(r.body.code, 'RESET_LINK_INVALID');
+
+  await guest.post('/api/v1/auth/forgot-password', { email: user.email });
+  const pending = await waitFor(async () => {
+    const row = await latestReset(user.user.id);
+    return row?.status === 'PENDING' ? row : null;
+  });
+  assert.equal((await admin.del(`/api/v1/admin/password-resets/${pending.id}`)).status, 200);
+  assert.equal((await latestReset(user.user.id)).status, 'CANCELLED');
+  assert.equal((await admin.del(`/api/v1/admin/password-resets/${pending.id}`)).status, 400, 'đã xử lý thì không hủy lại');
+
+  await admin.patch(`/api/v1/users/${user.user.id}`, { isActive: false });
+  assert.equal((await admin.post(`/api/v1/admin/users/${user.user.id}/password-reset`, {})).status, 400);
+});
+
+test('Quên mật khẩu (đã cấu hình email): tự gửi link qua email', async (t) => {
+  if (!need(t)) return;
+  const sent = [];
+  useTransport({ sendMail: async (message) => sent.push(message) }); // "bưu điện" giả, không gửi thật
+  try {
+    const user = await registeredUser('mail');
+    const guest = await client();
+    await guest.post('/api/v1/auth/forgot-password', { email: user.email });
+    const mail = await waitFor(() => sent.find((m) => m.to === user.email));
+    assert.match(mail.subject, /Đặt lại mật khẩu/);
+    const token = mail.text.match(/#token=([A-Za-z0-9_-]+)/)[1];
+    const row = await latestReset(user.user.id);
+    assert.equal(row.status, 'ISSUED');
+    assert.equal(row.emailed, true);
+    assert.equal(row.issuedById, null);
+    assert.equal((await guest.post('/api/v1/auth/reset-password', { token, newPassword: 'QuaEmail123' })).status, 200);
+  } finally {
+    useTransport(null);
+  }
 });
 
 test('Lỗi chuẩn hóa: 404 API, JSON hỏng, không lộ stack trace', async (t) => {

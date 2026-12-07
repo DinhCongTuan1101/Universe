@@ -12,6 +12,9 @@ const page = (name) => () => import(`./pages/${name}.js`);
 // Trang công khai (không cần đăng nhập)
 defineRoute('/login', page('auth'), { title: 'Đăng nhập', public: true, layout: 'none', mode: 'login' });
 defineRoute('/register', page('auth'), { title: 'Đăng ký', public: true, layout: 'none', mode: 'register' });
+defineRoute('/forgot-password', page('password'), { title: 'Quên mật khẩu', public: true, layout: 'none', mode: 'forgot' });
+// allowAuthed: người đang đăng nhập (vd Admin tự thử link) vẫn mở được trang này
+defineRoute('/reset-password', page('password'), { title: 'Đặt mật khẩu mới', public: true, allowAuthed: true, layout: 'none', mode: 'reset' });
 
 // Ứng dụng
 defineRoute('/', page('dashboard'), { title: 'Dashboard', nav: 'dashboard' });
@@ -45,7 +48,7 @@ defineRoute('/404', page('not-found'), { title: 'Không tìm thấy' });
 onBeforeEach(async (route, loc) => {
   const { user } = store.get();
   if (!route.meta.public && !user) return `/login?next=${encodeURIComponent(loc.pathname + loc.search)}`;
-  if (route.meta.public && user) return '/';
+  if (route.meta.public && user && !route.meta.allowAuthed) return '/';
   if (route.meta.roles && !route.meta.roles.includes(user.role)) {
     toast.error('Bạn không có quyền truy cập trang này');
     return '/';

@@ -25,6 +25,17 @@ export const validateLogin = validate({
   }),
 });
 
+// Mã trong link đặt lại mật khẩu: 32 byte dạng base64url (43 ký tự)
+const resetToken = z.string().trim().regex(/^[A-Za-z0-9_-]{32,128}$/, 'Link đặt lại mật khẩu không hợp lệ');
+
+export const validateForgotPassword = validate({ body: z.object({ email }) });
+
+export const validateResetToken = validate({ body: z.object({ token: resetToken }) });
+
+export const validateResetPassword = validate({
+  body: z.object({ token: resetToken, newPassword: password }),
+});
+
 export const validateChangePassword = validate({
   body: z
     .object({
