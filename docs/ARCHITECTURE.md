@@ -6,7 +6,7 @@ UniVerse là một ứng dụng Node.js/Express duy nhất, phục vụ cả fro
 
 ```
 Trình duyệt (public/ – JavaScript thuần)
-   │  1. fetch('/api/v1/tasks') + cookie phiên + header X-CSRF-Token
+   │            1. fetch('/api/v1/tasks') + cookie phiên + header X-CSRF-Token
    ▼
 app.js          2. middleware chung: helmet → express.json → session → ghi log → giới hạn tần suất → loadUser → CSRF
    ▼
@@ -25,26 +25,25 @@ Có lỗi ở bất kỳ bước nào → middlewares/errorHandler.js trả về
 
 ## 2. Các tầng
 
-| Tầng | Vị trí | Trách nhiệm |
-|---|---|---|
-| Route | `routes/*Routes.js` | Chỉ ánh xạ đường dẫn → middleware → hàm controller |
-| Controller | `controllers/*Controller.js` | Đọc `req.params/query/body`, gọi Model, trả JSON |
-| Model | `models/*Model.js` | Đọc/ghi MySQL, nghiệp vụ, **kiểm tra quyền sở hữu dữ liệu**. Không chứa `req`, `res` |
-| View | `public/` | Frontend JavaScript thuần tự vẽ giao diện từ JSON (CSR), nên không dùng EJS |
-| Middleware | `middlewares/` | Đăng nhập, phân quyền, CSRF, upload, giới hạn tần suất, ghi log, bắt lỗi |
-| Validator | `middlewares/validators/` | Quy định dữ liệu hợp lệ (zod), xuất sẵn các middleware `validateXxx` |
-| Tiện ích | `utils/` | Hàm không gắn với một request cụ thể; phần tính toán thuần được kiểm thử riêng |
+| Tầng       | Vị trí                       | Trách nhiệm                                                                          |
+| ---------- | ---------------------------- | ------------------------------------------------------------------------------------ |
+| Route      | `routes/*Routes.js`          | Chỉ ánh xạ đường dẫn → middleware → hàm controller                                   |
+| Controller | `controllers/*Controller.js` | Đọc `req.params/query/body`, gọi Model, trả JSON                                     |
+| Model      | `models/*Model.js`           | Đọc/ghi MySQL, nghiệp vụ, **kiểm tra quyền sở hữu dữ liệu**. Không chứa `req`, `res` |
+| View       | `public/`                    | Frontend JavaScript thuần tự vẽ giao diện từ JSON (CSR), nên không dùng EJS          |
+| Middleware | `middlewares/`               | Đăng nhập, phân quyền, CSRF, upload, giới hạn tần suất, ghi log, bắt lỗi             |
+| Validator  | `middlewares/validators/`    | Quy định dữ liệu hợp lệ (zod), xuất sẵn các middleware `validateXxx`                 |
+| Tiện ích   | `utils/`                     | Hàm không gắn với một request cụ thể; phần tính toán thuần được kiểm thử riêng       |
 
 ### Đối chiếu với bài học
 
 | Buổi | Kiến thức | Xem trong dự án |
-|---|---|---|
-| 01 | Arrow function, destructuring, spread, `map/filter/find`, async/await, Promise | mọi controller; `startSession` trong `controllers/authController.js` (bọc callback thành Promise) |
+| 01 | Arrow function, destructuring, spread, `map/filter/find`, async/await, Promise| mọi controller; `startSession` trong `controllers/authController.js` (bọc callback thành Promise) |
 | 02 | ES Modules, `node:path`, `__dirname`, `fs/promises`, Buffer | `config/index.js`, `utils/fileStorage.js`, `utils/fileType.js` |
 | 03 | Mã trạng thái, header, Content-Type | `sendDriveFile` trong `controllers/driveController.js`, `middlewares/errorHandler.js` |
-| 04 | Pipeline middleware, `next()`, gắn dữ liệu vào `req`, `express.Router()`, middleware bắt lỗi 4 tham số | `app.js`, `middlewares/requestLogger.js`, `middlewares/auth.js` |
-| 05 | `req.params`, `req.query`, `req.body`; route tĩnh đặt trước `/:id`; SSR và CSR | `routes/sheetRoutes.js`, `controllers/sheetController.js` |
-| 06 | MVC, CRUD, Model không chứa `req/res` | `routes/noteRoutes.js` → `controllers/noteController.js` → `models/noteModel.js` |
+| 04 | Pipeline middleware, `next()`, gắn dữ liệu vào `req`, `express.Router()`, middleware bắt lỗi 4 tham số | `app.js`, `middlewares/requestLogger.js`, `middlewares/auth js` |
+| 05 | `req.params`, `req.query`, `req.body`; route tĩnh đặt trước `/:id`; SSR và CSR| `routes/sheetRoutes.js`, `controllers/sheetController js` |
+| 06 | MVC, CRUD, Model không chứa `req/res` | `routes/noteRoutes.js` → `controllers/noteController.js` → `models/noteModel.js`|
 
 Người mới học nên đọc [LEARNING_GUIDE.md](LEARNING_GUIDE.md) trước: tài liệu đó đi từng bước qua một chức năng CRUD có thật (UniTask).
 
@@ -67,7 +66,7 @@ Phần nằm ngoài các buổi đã học nhưng bắt buộc phải có để 
 - **Phân quyền:** vai trò `STUDENT | MODERATOR | ADMIN` (`requireRole`); quyền dữ liệu kiểm tra trong Model (sở hữu, thành viên nhóm, bài công khai). Truy cập trái phép trả 404 để không tiết lộ dữ liệu tồn tại.
 - **XSS:** frontend tạo DOM bằng `textContent`, không chèn HTML người dùng; Markdown được render thành DOM an toàn; URL lọc chặn `javascript:`; CSP `script-src 'self'`.
 - **SQL Injection:** chỉ dùng Prisma (truy vấn tham số hóa) + validation Zod.
-- **Upload:** Multer memory storage → nhận diện loại file bằng *magic bytes* (không tin tên/MIME từ trình duyệt) → lưu với tên ngẫu nhiên 128-bit trong `storage/` (ngoài `public/`) → tải về qua API kiểm tra quyền, `Content-Disposition`, `nosniff`, CSP `sandbox` cho nội dung xem inline. Có hạn mức dung lượng mỗi người dùng.
+- **Upload:** Multer memory storage → nhận diện loại file bằng _magic bytes_ (không tin tên/MIME từ trình duyệt) → lưu với tên ngẫu nhiên 128-bit trong `storage/` (ngoài `public/`) → tải về qua API kiểm tra quyền, `Content-Disposition`, `nosniff`, CSP `sandbox` cho nội dung xem inline. Có hạn mức dung lượng mỗi người dùng.
 - **Rate limit:** toàn API (600/phút), đăng nhập/đăng ký (20/15 phút/IP), thao tác nhạy cảm, AI (15/phút/người), upload.
 - **Log:** logger tự che khóa chứa `password|token|cookie|secret|apiKey|session`; request log không ghi body/query.
 
@@ -96,16 +95,16 @@ Luồng import: `upload → importers.parseScheduleFile()` (chọn adapter bằn
 
 Tách biệt rõ các bước:
 
-| Bước | Thành phần | Ghi chú |
-|---|---|---|
-| File storage | `utils/fileStorage.js` | đĩa cục bộ `storage/uploads` |
-| File metadata | bảng `DriveFile`, `Folder`, `Tag` | soft delete |
-| Text extraction | `models/documentModel.js` | pdf-parse (theo trang), mammoth (DOCX), UTF-8 (TXT/MD/CSV); chạy nền, trạng thái `UPLOADED → PROCESSING → READY/FAILED`, có thử lại |
-| Chunking | `chunkText()` | ~1200 ký tự, chồng lấn 200, lưu số trang |
-| Keyword search | `DocumentChunk.content contains` + chấm điểm TF | dùng cho UniSearch và RAG khi chưa có embedding |
-| Embedding generation | `generateEmbeddings()` | **chỉ khi người dùng bấm**; vector lưu JSON trong MySQL |
-| Semantic retrieval | `models/retrievalModel.js` | cosine similarity tính trong Node (brute-force, tối đa 4000 đoạn) – **không phải vector database** |
-| AI question answering | `DriveModel.ask`, `ConversationModel.send` | chỉ gửi các đoạn liên quan, trả về nguồn (file, trang, đoạn) và phương thức đã dùng |
+| Bước                  | Thành phần                                      | Ghi chú                                                                                                                             |
+| --------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| File storage          | `utils/fileStorage.js`                          | đĩa cục bộ `storage/uploads`                                                                                                        |
+| File metadata         | bảng `DriveFile`, `Folder`, `Tag`               | soft delete                                                                                                                         |
+| Text extraction       | `models/documentModel.js`                       | pdf-parse (theo trang), mammoth (DOCX), UTF-8 (TXT/MD/CSV); chạy nền, trạng thái `UPLOADED → PROCESSING → READY/FAILED`, có thử lại |
+| Chunking              | `chunkText()`                                   | ~1200 ký tự, chồng lấn 200, lưu số trang                                                                                            |
+| Keyword search        | `DocumentChunk.content contains` + chấm điểm TF | dùng cho UniSearch và RAG khi chưa có embedding                                                                                     |
+| Embedding generation  | `generateEmbeddings()`                          | **chỉ khi người dùng bấm**; vector lưu JSON trong MySQL                                                                             |
+| Semantic retrieval    | `models/retrievalModel.js`                      | cosine similarity tính trong Node (brute-force, tối đa 4000 đoạn) – **không phải vector database**                                  |
+| AI question answering | `DriveModel.ask`, `ConversationModel.send`      | chỉ gửi các đoạn liên quan, trả về nguồn (file, trang, đoạn) và phương thức đã dùng                                                 |
 
 PDF scan không có lớp chữ → `FAILED` với thông báo "OCR chưa được hỗ trợ". Lớp retrieval có giao diện `retrieve(userId, query, { fileIds, limit })` để có thể thay bằng vector DB sau này.
 

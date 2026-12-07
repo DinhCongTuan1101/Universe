@@ -38,21 +38,59 @@ import notificationRoutes from "./routes/notificationRoutes.js";
 import searchRoutes from "./routes/searchRoutes.js";
 import libraryRoutes from "./routes/libraryRoutes.js";
 
-const app = express();
+const app = express(); // Gọi hàm express() để tạo đối tượng ứng dụng Express và gán vào biến app.
 app.disable("x-powered-by"); // không cho biết server dùng Express
 
-// Cột dung lượng file trong MySQL có kiểu BigInt, JSON không hỗ trợ kiểu này nên đổi sang Number
-app.set("json replacer", (key, value) =>
-  typeof value === "bigint" ? Number(value) : value,
-);
+// Cột dung lượng file trong MySQL có kiểu BIGINT.
+// Khi chuyển dữ liệu sang JSON bằng JSON.stringify(), BigInt không được hỗ trợ mặc định,
+// nên cần chuyển đổi BigInt sang kiểu dữ liệu khác trước khi tạo JSON.
+app.set("json replacer", function (key, value) {
+  // app.set: thiết lập cấu hình cho đối tượng ứng dụng express (hay còn gọi là app(do bên trên đang gán biến tên app cho đối tượng ứng dụng Express)), bắt buộc có dạng app.set('Tên cấu hình', 'hàm callBack')
+  // json replacer: tên cấu hình, chỉ định hàm xử lí dữ liệu khi chuyển sang dạng JSON
+  // funtion(key, value): truyền vào cấu hình JSON REPLACER 1 hàm có 2 tham số là key và value để xử lí kiểu dữ liệu
+  if (
+    typeof value === "bigint"
+  ) // điều kiện chạy trong hàm funtion: nếu value có kiểu dữ liệu là bigInt( là kiểu số vượt qua giới hạn số nguyên thông thường mà trong JS biểu diễn chính xác (là $2^{53} - 1$))
+  {
+    return Number(value);
+  } else {
+    return value;
+  }
+});
 
 // ---------------- 1. Middleware chung (chạy lần lượt từ trên xuống) ----------------
-app.use(securityHeaders);
-app.use(express.json({ limit: "5mb" })); // đọc JSON vào req.body
-app.use(express.urlencoded({ extended: false, limit: "100kb" })); // đọc dữ liệu form vào req.body
-app.use(sessionMiddleware); // tạo req.session
-app.use(requestLogger);
-app.use("/api/v1", apiLimiter, loadUser, verifyCsrf); // chỉ áp dụng cho API
+//app.use sử dụng để đăng kí middleware để xử lí req,res
+app.use(securityHeaders); //middleware bảo mật vào hệ thống giúp thiết lập HTTP Header liên quan đến bảo mật
+app.use(express.json({ limit: "5mb" })); /* đọc JSON vào req.body, ví dụ:
+                                          Frontend gửi: 
+                                           {
+                                              "username": "Tuan",
+                                              "password": "123456"
+                                            }
+                                              khi đó backend sẽ xử lí thành dạng:
+                                              req.body.username
+                                              req.body.password
+
+*/
+app.use(
+  express.urlencoded({
+    extended: false,
+    limit: "100kb",
+  }),
+); /* đọc dữ liệu form vào req.body
+extended: false: Sử dụng cách phân tích dữ liệu đơn giản.
+limit: "100kb": Giới hạn kích thước dữ liệu 100 KB.
+    ví dụ: đường dẫn URL khi nhận dữ liệu có dạng: username=Tuan&age=20
+    sau khi xử lí backend có thể lấy dữ liệu dạng req.body.username
+                                                  req.body.age
+*/
+app.use(
+  sessionMiddleware,
+); /* tạo req.session: quản lí phiên đăng nhập giúp server nhận biết trạng thái đăng nhập.Ví dụ:
+Khi người dùng đăng nhập thành công, Server có thể lưu thông tin phiên đăng nhập.
+Ở những Request tiếp theo, Server có thể sử dụng Session để nhận biết người dùng.*/
+app.use(requestLogger); //ghi nhật kí các yêu gửi đến Server, ví dụ: GET /api/v1/users,....
+app.use("/api/v1", apiLimiter, loadUser, verifyCsrf); //Đăng ký ba Middleware apiLimiter, loadUser, verifyCsrf để xử lý các Request có đường dẫn bắt đầu bằng /api/v1, theo đúng thứ tự đã khai báo.
 
 // ---------------- 2. Gắn Router ----------------
 app.use("/api/v1/system", systemRoutes);
@@ -70,7 +108,7 @@ app.use("/api/v1/groups", groupRoutes); // UniGroup
 app.use("/api/v1/community", postRoutes); // UniShare
 app.use("/api/v1/notifications", notificationRoutes);
 app.use("/api/v1/search", searchRoutes); // UniSearch
-app.use("/api/v1/library", libraryRoutes); // Yêu thích, Gần đây, Thùng rác, Lịch sử
+app.use("/api/v1/library", libraryRoutes); // Yêu thích,Gần đây,Thùng rác,Lịch sử
 app.use("/api", notFoundApi); // API không tồn tại => 404 dạng JSON
 
 // ---------------- 3. Frontend (thư mục public) ----------------
