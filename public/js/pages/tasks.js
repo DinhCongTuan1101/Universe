@@ -61,13 +61,15 @@ export function mount(container) {
       const [subjects, stats] = await Promise.all([api.get('/schedules/subjects/options'), api.get('/tasks/stats')]);
       state.subjects = subjects;
       subjSel.replaceChildren(...[{ id: '', name: 'Mọi môn học' }, ...subjects].map((s) => h('option', { value: s.id, selected: String(s.id) === String(state.subjectId) }, s.name)));
-      statsEl.replaceChildren(
+      const badges = [
         h('span', { class: 'badge' }, `${stats.total} công việc`),
         h('span', { class: 'badge primary' }, `${stats.counts.IN_PROGRESS} đang làm`),
         h('span', { class: 'badge success' }, `${stats.completionRate}% hoàn thành`),
-        stats.dueSoon ? h('span', { class: 'badge warning' }, `${stats.dueSoon} sắp đến hạn`) : null,
-        stats.overdue ? h('span', { class: 'badge danger' }, `${stats.overdue} quá hạn`) : null
-      );
+      ];
+      // Chỉ thêm nhãn khi có số liệu. Không truyền null vào replaceChildren vì trình duyệt sẽ in ra chữ "null".
+      if (stats.dueSoon) badges.push(h('span', { class: 'badge warning' }, `${stats.dueSoon} sắp đến hạn`));
+      if (stats.overdue) badges.push(h('span', { class: 'badge danger' }, `${stats.overdue} quá hạn`));
+      statsEl.replaceChildren(...badges);
     } catch {
       /* ignore */
     }

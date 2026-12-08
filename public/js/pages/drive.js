@@ -378,7 +378,10 @@ export function mount(container) {
         .then((t) => {
           if (t.status !== 'READY') pre.replaceChildren(h('div', { class: 'muted small' }, t.errorMessage || 'Nội dung đang được xử lý, hãy mở lại sau ít giây.'));
           else if (f.extension === 'md') pre.replaceChildren(renderMarkdown(t.text.slice(0, 30000)));
-          else pre.replaceChildren(h('pre', {}, t.text.slice(0, 30000)), t.text.length > 30000 || t.truncated ? h('div', { class: 'tiny muted' }, '… (đã rút gọn bản xem trước)') : null);
+          else {
+            pre.replaceChildren(h('pre', {}, t.text.slice(0, 30000)));
+            if (t.text.length > 30000 || t.truncated) pre.append(h('div', { class: 'tiny muted' }, '… (đã rút gọn bản xem trước)'));
+          }
         })
         .catch((e) => pre.replaceChildren(h('div', { class: 'muted small' }, e.message)));
     } else box.append(h('div', { class: 'alert info' }, icon('info'), 'Định dạng này chưa hỗ trợ xem trước – hãy tải xuống để mở.'));

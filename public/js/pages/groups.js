@@ -1,4 +1,4 @@
-import { h, icon, btn } from '../core/dom.js';
+import { h, icon, btn, append } from '../core/dom.js';
 import { api } from '../core/api.js';
 import { navigate, query } from '../core/router.js';
 import { toast, showError, modal, emptyState, errorState, skeletonCards, field, withLoading } from '../core/ui.js';
@@ -22,7 +22,9 @@ export function mount(container) {
   async function load() {
     try {
       const { groups, invites } = await api.get('/groups');
-      body.replaceChildren(
+      // Dùng append của dự án (bỏ qua null) thay vì replaceChildren của trình duyệt (in null thành chữ "null")
+      body.replaceChildren();
+      append(body, [
         invites.length
           ? h(
               'div',
@@ -58,8 +60,8 @@ export function mount(container) {
                 )
               )
             )
-          : emptyState({ icon: 'users', title: 'Bạn chưa tham gia nhóm nào', text: 'Tạo nhóm học tập cho đồ án, môn học hoặc tham gia bằng mã mời từ bạn bè.', action: h('div', { class: 'row' }, btn('Tham gia bằng mã', { icon: 'key', onClick: joinDialog }), btn('Tạo nhóm', { icon: 'plus', variant: 'primary', onClick: createDialog })) })
-      );
+          : emptyState({ icon: 'users', title: 'Bạn chưa tham gia nhóm nào', text: 'Tạo nhóm học tập cho đồ án, môn học hoặc tham gia bằng mã mời từ bạn bè.', action: h('div', { class: 'row' }, btn('Tham gia bằng mã', { icon: 'key', onClick: joinDialog }), btn('Tạo nhóm', { icon: 'plus', variant: 'primary', onClick: createDialog })) }),
+      ]);
       if (q.tab === 'invites') document.getElementById('invites')?.scrollIntoView({ behavior: 'smooth' });
     } catch (e) {
       body.replaceChildren(errorState(e, load));
