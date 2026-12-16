@@ -91,6 +91,21 @@ Luồng import: `upload → importers.parseScheduleFile()` (chọn adapter bằn
 - `importers/genericAdapter.js`: mẫu CSV/Excel chung. Thêm trường mới = viết `xxxAdapter.js` + đăng ký trong `importers/index.js`.
 - `utils/scheduleLogic.js`: `expandDates` (chỉ ngày đúng thứ trong khoảng, chặn khoảng > 400 ngày), `detectConflicts` (chồng tiết cùng ngày; phân biệt trùng lặp / khác phòng).
 
+### 5b. Chặn lưu lịch trùng với môn đã có
+
+| Tầng | File | Vai trò |
+|---|---|---|
+| Hàm thuần | `utils/scheduleLogic.js` → `periodsOverlap`, `findSubjectConflicts` | So buổi mới với buổi đã có: cùng ngày cụ thể + tiết chồng nhau (khác phòng vẫn trùng, bỏ buổi "Nghỉ"), gom theo môn cũ |
+| Model | `models/scheduleConflictModel.js` | Khóa theo người dùng, đọc buổi học đã có, tính ảnh hưởng nếu xóa, `assertReplacementConfirmed`, xóa môn cũ |
+| Model | `models/scheduleModel.js` | `checkSubjectConflicts` / `checkImportConflicts` (chỉ đọc); `createSubject`, `updateSubject`, `confirmImport` gọi các bước trên **trong transaction** |
+| Frontend | `public/js/pages/schedule-conflict.js` | Hộp thoại "Không thêm" / "Xóa môn cũ và thêm môn mới"; `saveWithConflictCheck`: kiểm tra → hỏi → lưu, gặp 409 thì hiện lại danh sách mới |
+
+Trình tự trong transaction lúc lưu: `SELECT id FROM User WHERE id = ? FOR UPDATE` → tính lại xung đột từ database → `assertReplacementConfirmed(conflicts, replaceSubjectIds)` (409 `SCHEDULE_CONFLICT` nếu chưa xác nhận, 409 `SCHEDULE_CHANGED` nếu danh sách không khớp **đúng**) → `subject.deleteMany({ id IN ..., userId })` (đếm lại số dòng, lệch thì ném lỗi để rollback) → tạo môn mới + lịch. Mọi lỗi (kể cả lỗi MySQL) đều làm rollback toàn bộ, nên không thể "đã xóa môn cũ mà chưa có môn mới".
+
+Xóa môn là **xóa hẳn** (theo yêu cầu "xóa khỏi database"): khoảng lịch, buổi học bị xóa theo (`onDelete: Cascade`), còn task, ghi chú, file, bộ câu hỏi, bảng tính được giữ lại và bỏ liên kết (`SetNull`). Mục Yêu thích / Xem gần đây trỏ tới môn bị xóa cũng được dọn.
+
+Nhập file: `planImport` xác định môn tạo mới / môn trùng mã bị thay / môn bỏ qua theo `duplicateMode`, sau đó mới tính xung đột với môn **đã có** (không tính môn cùng mã sắp được thay). Trùng giữa các môn trong cùng file chỉ là cảnh báo ở bước xem trước.
+
 ## 6. UniDrive, trích xuất văn bản & RAG
 
 Tách biệt rõ các bước:
@@ -126,6 +141,47 @@ PDF scan không có lớp chữ → `FAILED` với thông báo "OCR chưa đư�
 ## 10. Tác vụ nền
 
 `utils/jobs.js` chạy mỗi phút trong cùng tiến trình: gửi thông báo nhắc việc (`Task.remindAt`) và xử lý lại tài liệu đang chờ (sau khi khởi động lại). Không cần Redis/queue ngoài.
+
+## 10b. Hành trình ôn tập
+
+Luồng: kết quả UniQuiz → chủ đề cần ôn → task ôn (UniTask) → (tùy chọn) xếp vào giờ trống → nhắc nhở (tác vụ nền mục 10) → luyện tập lại → so sánh tiến bộ. Không dùng AI.
+
+| Tầng | File | Vai trò |
+|---|---|---|
+| Route | `routes/studyRoutes.js` | `/api/v1/study/*`, `requireAuth` cho mọi route |
+| Validator | `middlewares/validators/studyValidator.js` | Zod: tối đa 10 mục/lần lưu, giờ dạng `HH:MM`, khung giờ phải dài hơn thời lượng |
+| Controller | `controllers/studyController.js` | Chỉ nhận request, gọi model, trả JSON |
+| Model | `models/studyModel.js` | Đề xuất ôn, tạo task ôn (chống trùng), đo tiến bộ, "Việc nên học tiếp" |
+| Model | `models/freeTimeModel.js` | Đọc buổi học + task để tính khung trống, kiểm tra lại khung trước khi lưu |
+| Hàm thuần | `utils/studyStats.js`, `utils/freeTime.js` | Thống kê theo chủ đề, so sánh, thuật toán khung trống – test không cần DB |
+| Frontend | `public/js/pages/study-review.js` | Hộp thoại xem trước/chọn/sửa/xếp lịch, dùng ở UniQuiz, trang kết quả, link từ Dashboard |
+
+**Dữ liệu:** thêm 3 cột NULL vào `Task` thay vì bảng mới – task ôn vẫn là task bình thường (Kanban, lịch, nhắc nhở, thùng rác dùng lại được): `quizSetId` (bộ câu hỏi, `ON DELETE SET NULL`), `reviewTopic` (chủ đề theo cách viết trong bộ câu hỏi – không đọc từ mô tả vì người dùng sửa được), `startAt` (giờ bắt đầu phiên đã xếp; khi đó `dueAt` là giờ kết thúc). Sửa `dueAt` về trước `startAt` hoặc xóa `dueAt` => `startAt` tự về NULL.
+
+**Chống tạo trùng:** trong `prisma.$transaction`, khóa dòng `User` của người dùng (`SELECT ... FOR UPDATE`) rồi mới đọc task ôn đang mở và tạo task; hai request đồng thời phải chờ nhau, request sau thấy task vừa tạo và báo "bỏ qua". Khung giờ cũng được kiểm tra lại trong cùng transaction.
+
+**Khung trống (`utils/freeTime.js`):** làm việc theo phút trong ngày (giờ Việt Nam UTC+7). Khoảng bận = buổi học `SCHEDULED` (giờ bắt đầu tiết đầu → giờ kết thúc tiết cuối, ± 15 phút), task đã xếp giờ `[startAt, dueAt)`, hạn chót là một điểm `[dueAt, dueAt + 1 phút)`. Duyệt từ đầu khung giờ (hoặc bây giờ + 15 phút, làm tròn bội 15), gặp khoảng bận thì nhảy tới cuối khoảng bận. Nếu bất kỳ buổi học nào trong khoảng tìm kiếm dùng tiết **chưa có giờ** => trả `MISSING_PERIOD_TIMES`, không đề xuất khung nào (không suy giờ từ số tiết).
+
+**Phân quyền:** mọi truy vấn lọc theo `userId` hiện tại; bộ câu hỏi của người khác/đã xóa => 404; tài liệu nguồn chỉ hiện khi người dùng còn quyền đọc (của mình hoặc chia sẻ trong nhóm đang tham gia).
+
+## 10c. Chia sẻ tài liệu và bộ câu hỏi qua UniShare
+
+Mở rộng bảng `Post` có sẵn (không tạo hệ thống chia sẻ riêng): loại bài `QUIZ` + cột `quizSetId` (NULL, `ON DELETE SET NULL`). Tài liệu dùng cột `fileId` như trước.
+
+**Ai được làm gì:**
+
+| Hành động | Điều kiện (kiểm tra ở Model) |
+|---|---|
+| Đính kèm file / bộ câu hỏi | `checkAttachments`: thuộc người đăng, chưa vào Thùng rác; bộ câu hỏi có ≥ 1 câu; bài `QUIZ` ↔ có `quizSetId`; bắt buộc `copyrightConfirmed` |
+| Tải file đính kèm | `DriveModel.readableFile`: chủ file, thành viên nhóm được chia sẻ, hoặc file gắn vào bài `PUBLISHED` chưa xóa |
+| Làm bài bộ câu hỏi | `QuizModel.playableSet`: chủ bộ câu hỏi, hoặc bộ chưa xóa gắn vào bài `QUIZ` `PUBLISHED` chưa xóa. Chỉ mở `startAttempt`; bài làm thuộc người làm (`ownAttempt`) |
+| Xem / sửa câu hỏi, flashcard, lật đáp án | Vẫn `ownSet` (chỉ chủ sở hữu) |
+
+**Không lộ dữ liệu:** chi tiết bài trả `QuizModel.sharedSummary` (tiêu đề, mô tả, chương, số câu, danh sách chủ đề) – không có câu hỏi, đáp án, giải thích, `sourceFileId`. Câu hỏi khi làm bài đi qua `publicQuestion` (không đáp án). Đáp án chỉ trả sau khi nộp, hoặc cho từng câu đã trả lời ở chế độ Luyện tập. `attemptView` thêm `canManage` / `sharedPostId` và bỏ id chủ bộ câu hỏi khỏi phản hồi. Tài liệu nguồn của bộ câu hỏi chỉ công khai khi người đăng tự đặt `fileId` = file đó (ô tích riêng trên form).
+
+**Gỡ / kiểm duyệt / Thùng rác:** gỡ bài chỉ đặt `Post.deletedAt`; moderator đổi `status`. Vì quyền tải file và quyền làm bài đều suy ra từ bài `PUBLISHED` chưa xóa, ẩn/gỡ bài là thu hồi quyền ngay, không cần dọn dữ liệu. Nội dung gốc vào Thùng rác => bài trả `quizUnavailable` / `fileUnavailable`.
+
+**Frontend:** `share-editor.js` (chọn loại "Bộ câu hỏi", ô tích tài liệu nguồn, hộp thoại xem trước trước khi gửi), `share-post.js` (thẻ bộ câu hỏi + "Làm bài" gọi `POST /quiz/sets/:id/attempts`), `quiz-play.js` (người không phải chủ: quay về bài chia sẻ, ẩn flashcard / tạo task ôn).
 
 ## 11. Mở rộng về sau
 

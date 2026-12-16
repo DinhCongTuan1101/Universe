@@ -93,33 +93,37 @@ async function request(email, ip) {
   if (recent) return 'throttled';
 
   const requestIp = ip ? String(ip).slice(0, 64) : null;
+  if (isMailConfigured()) return requestByEmail(user, requestIp);
+  return requestAdminHelp(user, requestIp);
+}
 
-  // Cách 1: tự gửi email
-  if (isMailConfigured()) {
-    const { token, tokenHash, expiresAt } = createToken();
-    const row = await prisma.$transaction(async (tx) => {
-      await tx.passwordReset.updateMany({ where: { userId: user.id, status: { in: OPEN_STATUSES } }, data: { status: 'CANCELLED' } });
-      return tx.passwordReset.create({
-        data: { userId: user.id, status: 'ISSUED', tokenHash, expiresAt, issuedAt: new Date(), requestIp },
-      });
+/** Cách 1: tự gửi email chứa link. Gửi lỗi => chuyển yêu cầu sang chờ Admin. */
+async function requestByEmail(user, requestIp) {
+  const { token, tokenHash, expiresAt } = createToken();
+  const row = await prisma.$transaction(async (tx) => {
+    await tx.passwordReset.updateMany({ where: { userId: user.id, status: { in: OPEN_STATUSES } }, data: { status: 'CANCELLED' } });
+    return tx.passwordReset.create({
+      data: { userId: user.id, status: 'ISSUED', tokenHash, expiresAt, issuedAt: new Date(), requestIp },
     });
-    try {
-      await sendResetEmail(user, buildLink(token));
-      await prisma.passwordReset.update({ where: { id: row.id }, data: { emailed: true } });
-      return 'emailed';
-    } catch (error) {
-      // Gửi email lỗi => hủy link vừa tạo, chuyển yêu cầu cho Admin xử lý
-      logger.warn('Không gửi được email đặt lại mật khẩu, chuyển cho Admin', { userId: user.id, error: error.message });
-      await prisma.passwordReset.update({
-        where: { id: row.id },
-        data: { status: 'PENDING', tokenHash: null, expiresAt: null, issuedAt: null },
-      });
-      await notifyAdmins(user);
-      return 'pending';
-    }
+  });
+  try {
+    await sendResetEmail(user, buildLink(token));
+    await prisma.passwordReset.update({ where: { id: row.id }, data: { emailed: true } });
+    return 'emailed';
+  } catch (error) {
+    // Gửi email lỗi => hủy link vừa tạo, chuyển yêu cầu cho Admin xử lý
+    logger.warn('Không gửi được email đặt lại mật khẩu, chuyển cho Admin', { userId: user.id, error: error.message });
+    await prisma.passwordReset.update({
+      where: { id: row.id },
+      data: { status: 'PENDING', tokenHash: null, expiresAt: null, issuedAt: null },
+    });
+    await notifyAdmins(user);
+    return 'pending';
   }
+}
 
-  // Cách 2: chờ Admin hỗ trợ (mỗi người chỉ giữ 1 yêu cầu đang chờ)
+/** Cách 2: chờ Admin hỗ trợ (mỗi người chỉ giữ 1 yêu cầu đang chờ). */
+async function requestAdminHelp(user, requestIp) {
   const pending = await prisma.passwordReset.findFirst({ where: { userId: user.id, status: 'PENDING' }, select: { id: true } });
   if (!pending) {
     await prisma.passwordReset.create({ data: { userId: user.id, status: 'PENDING', requestIp } });
@@ -199,18 +203,30 @@ async function listForAdmin({ status, page, pageSize }) {
     prisma.passwordReset.count({ where: { status: 'PENDING' } }),
   ]);
 
-  // Lấy tên Admin đã tạo link
-  const adminIds = [...new Set(rows.map((r) => r.issuedById).filter(Boolean))];
-  const admins = await prisma.user.findMany({ where: { id: { in: adminIds } }, select: { id: true, fullName: true } });
-  const adminName = new Map(admins.map((a) => [a.id, a.fullName]));
-
+  const adminName = await adminNamesById(rows);
   const now = new Date();
-  const items = rows.map(({ issuedById, ...r }) => ({
-    ...r,
-    expired: r.status === 'ISSUED' && r.expiresAt < now,
-    issuedBy: issuedById ? { id: issuedById, fullName: adminName.get(issuedById) || '(đã xóa)' } : null,
-  }));
+  const items = [];
+  for (const row of rows) {
+    // Thay issuedById bằng issuedBy { id, fullName } để giao diện hiển thị tên Admin
+    const { issuedById, ...item } = row;
+    item.expired = row.status === 'ISSUED' && row.expiresAt < now;
+    item.issuedBy = null;
+    if (issuedById) item.issuedBy = { id: issuedById, fullName: adminName.get(issuedById) || '(đã xóa)' };
+    items.push(item);
+  }
   return { items, total, page, pageSize, pendingCount };
+}
+
+/** Map id Admin -> họ tên, cho các Admin đã tạo link trong danh sách. */
+async function adminNamesById(rows) {
+  const adminIds = new Set();
+  for (const r of rows) {
+    if (r.issuedById) adminIds.add(r.issuedById);
+  }
+  const admins = await prisma.user.findMany({ where: { id: { in: [...adminIds] } }, select: { id: true, fullName: true } });
+  const names = new Map();
+  for (const a of admins) names.set(a.id, a.fullName);
+  return names;
 }
 
 /** Admin hủy một yêu cầu đang chờ hoặc một link chưa dùng. */
@@ -225,13 +241,21 @@ async function cancel(adminId, id) {
   });
 }
 
+/** Link dùng được khi: đã cấp (ISSUED), chưa hết hạn, và tài khoản chưa bị khóa. */
+function isUsableLink(row) {
+  if (!row) return false;
+  if (row.status !== 'ISSUED') return false;
+  if (!row.expiresAt || row.expiresAt <= new Date()) return false;
+  return row.user.isActive;
+}
+
 /** Tìm link còn hiệu lực theo mã; không hợp lệ => ném lỗi. */
 async function findValid(token, db = prisma) {
   const row = await db.passwordReset.findUnique({
     where: { tokenHash: hashToken(token) },
     include: { user: { select: { id: true, email: true, fullName: true, isActive: true } } },
   });
-  if (!row || row.status !== 'ISSUED' || !row.expiresAt || row.expiresAt <= new Date() || !row.user.isActive) throw invalidLink();
+  if (!isUsableLink(row)) throw invalidLink();
   return row;
 }
 

@@ -663,10 +663,12 @@ export function mount(container, { params }) {
         if (action === 'quiz') return showQuiz(m, r);
         if (action === 'flashcards') return showFlashcards(m, r);
         m.body.replaceChildren(renderMarkdown(r.content));
-        m.footer.replaceChildren(
-          btn('Sao chép', { icon: 'copy', onClick: () => navigator.clipboard.writeText(r.content).then(() => toast('Đã sao chép')) }),
-          canEdit ? btn('Chèn vào cuối trang', { icon: 'plus', variant: 'primary', onClick: () => (insertMarkdown(r.content, r.title), m.close()) }) : null
-        );
+        // replaceChildren(null) sẽ in ra chữ "null" => chỉ thêm nút "Chèn" khi có quyền sửa
+        const footerButtons = [btn('Sao chép', { icon: 'copy', onClick: () => navigator.clipboard.writeText(r.content).then(() => toast('Đã sao chép')) })];
+        if (canEdit) {
+          footerButtons.push(btn('Chèn vào cuối trang', { icon: 'plus', variant: 'primary', onClick: () => (insertMarkdown(r.content, r.title), m.close()) }));
+        }
+        m.footer.replaceChildren(...footerButtons);
         m.el.append(m.footer);
       } catch (e) {
         m.close();
@@ -713,25 +715,7 @@ export function mount(container, { params }) {
     }
 
     function insertMarkdown(md, heading) {
-      const lines = md.replace(/\r/g, '').split('\n');
-      const out = [{ id: uid(), type: 'heading3', text: `✨ ${heading} (UniAI)` }];
-      let inCode = null;
-      for (const l of lines) {
-        if (/^\s*```/.test(l)) {
-          if (inCode) {
-            out.push(inCode);
-            inCode = null;
-          } else inCode = { id: uid(), type: 'code', text: '', language: l.replace(/`/g, '').trim() };
-          continue;
-        }
-        if (inCode) {
-          inCode.text += (inCode.text ? '\n' : '') + l;
-          continue;
-        }
-        if (!l.trim()) continue;
-        out.push(mdLineToBlock(l));
-      }
-      if (inCode) out.push(inCode);
+      const out = [{ id: uid(), type: 'heading3', text: `✨ ${heading} (UniAI)` }, ...markdownToBlocks(md)];
       blocks.push(...out);
       changed();
       renderBlocks();
@@ -882,6 +866,30 @@ export function mount(container, { params }) {
   loadTree();
   loadNote();
   return () => editor?.destroy();
+}
+
+/** Văn bản Markdown => danh sách khối ghi chú (dùng chung cho UniNote và "Lưu thành ghi chú" của UniDrive). */
+export function markdownToBlocks(md) {
+  const lines = md.replace(/\r/g, '').split('\n');
+  const out = [];
+  let inCode = null;
+  for (const l of lines) {
+    if (/^\s*```/.test(l)) {
+      if (inCode) {
+        out.push(inCode);
+        inCode = null;
+      } else inCode = { id: uid(), type: 'code', text: '', language: l.replace(/`/g, '').trim() };
+      continue;
+    }
+    if (inCode) {
+      inCode.text += (inCode.text ? '\n' : '') + l;
+      continue;
+    }
+    if (!l.trim()) continue;
+    out.push(mdLineToBlock(l));
+  }
+  if (inCode) out.push(inCode);
+  return out;
 }
 
 function mdLineToBlock(l) {

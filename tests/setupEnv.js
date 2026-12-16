@@ -4,5 +4,7 @@
  */
 process.env.NODE_ENV = 'test';
 process.env.LOG_LEVEL = process.env.LOG_LEVEL || 'error';
-process.env.AI_PROVIDER = ''; // test luôn chạy với AI "chưa cấu hình" – không gọi dịch vụ trả phí
+// Mặc định test chạy với AI "chưa cấu hình" – không gọi dịch vụ trả phí.
+// File test cần AI thì import tests/aiMock.js trước: AI được giả lập hoàn toàn, không ra Internet.
+if (process.env.UNIVERSE_TEST_AI_MOCK !== '1') process.env.AI_PROVIDER = '';
 process.env.SMTP_HOST = ''; // không bao giờ gửi email thật khi test (test email dùng useTransport giả)

@@ -51,31 +51,47 @@ async function seedDemo() {
     return;
   }
   const hash = await bcrypt.hash(DEMO_PASSWORD, 12);
-  const [admin, student, friend] = await Promise.all([
-    prisma.user.create({ data: { email: 'demo.admin@universe.local', passwordHash: hash, fullName: 'Quản trị Demo', role: 'ADMIN', isDemo: true, university: 'Trường Demo' } }),
-    prisma.user.create({ data: { email: 'demo.student@universe.local', passwordHash: hash, fullName: 'Sinh viên Demo', role: 'STUDENT', isDemo: true, university: 'Trường Demo', major: 'Công nghệ thông tin', className: 'DEMO01' } }),
-    prisma.user.create({ data: { email: 'demo.moderator@universe.local', passwordHash: hash, fullName: 'Kiểm duyệt Demo', role: 'MODERATOR', isDemo: true } }),
-  ]);
+  await prisma.user.create({
+    data: { email: 'demo.admin@universe.local', passwordHash: hash, fullName: 'Quản trị Demo', role: 'ADMIN', isDemo: true, university: 'Trường Demo' },
+  });
+  const student = await prisma.user.create({
+    data: {
+      email: 'demo.student@universe.local',
+      passwordHash: hash,
+      fullName: 'Sinh viên Demo',
+      role: 'STUDENT',
+      isDemo: true,
+      university: 'Trường Demo',
+      major: 'Công nghệ thông tin',
+      className: 'DEMO01',
+    },
+  });
+  const friend = await prisma.user.create({
+    data: { email: 'demo.moderator@universe.local', passwordHash: hash, fullName: 'Kiểm duyệt Demo', role: 'MODERATOR', isDemo: true },
+  });
 
   // Lịch học demo: bắt đầu từ thứ 2 của tuần hiện tại, kéo dài 6 tuần
   const now = new Date();
-  const monday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - (((now.getUTCDay() || 7) - 1))));
+  const monday = mondayOfWeek(now);
   const start = monday.toISOString().slice(0, 10);
   const end = isoAddDays(monday, 41);
-  const semester = await prisma.semester.create({ data: { userId: student.id, name: 'Học kỳ Demo', academicYear: `${now.getFullYear()}-${now.getFullYear() + 1}`, isCurrent: true, startDate: d(start), endDate: d(end) } });
+  const semester = await prisma.semester.create({
+    data: {
+      userId: student.id,
+      name: 'Học kỳ Demo',
+      academicYear: `${now.getFullYear()}-${now.getFullYear() + 1}`,
+      isCurrent: true,
+      startDate: d(start),
+      endDate: d(end),
+    },
+  });
   const subjects = [
     { name: '[Demo] Cấu trúc dữ liệu', code: 'DEMO101', credits: 3, color: '#2563EB', sessions: [{ day: 2, s: 1, e: 3, room: 'A101' }, { day: 4, s: 1, e: 3, room: 'A101' }] },
     { name: '[Demo] Mạng máy tính', code: 'DEMO202', credits: 3, color: '#10B981', sessions: [{ day: 3, s: 6, e: 8, room: 'B205' }] },
     { name: '[Demo] Toán rời rạc', code: 'DEMO303', credits: 2, color: '#F59E0B', sessions: [{ day: 5, s: 4, e: 5, room: 'C303' }] },
   ];
   for (const s of subjects) {
-    const subject = await prisma.subject.create({ data: { userId: student.id, semesterId: semester.id, name: s.name, code: s.code, credits: s.credits, color: s.color, classCode: `${s.code}-01` } });
-    const period = await prisma.schedulePeriod.create({ data: { subjectId: subject.id, startDate: d(start), endDate: d(end), rawText: '[Dữ liệu demo]' } });
-    for (const x of s.sessions) {
-      const session = await prisma.classSession.create({ data: { periodId: period.id, dayOfWeek: x.day, startPeriod: x.s, endPeriod: x.e, periods: Array.from({ length: x.e - x.s + 1 }, (_, i) => x.s + i).join(','), room: x.room } });
-      await prisma.classMeeting.createMany({ data: expandDates(start, end, x.day).map((date) => ({ userId: student.id, subjectId: subject.id, sessionId: session.id, date: d(date), startPeriod: x.s, endPeriod: x.e, room: x.room })) });
-    }
-    s.id = subject.id;
+    s.id = await createDemoSubject(student.id, semester.id, s, start, end);
   }
 
   await prisma.task.createMany({
@@ -96,21 +112,78 @@ async function seedDemo() {
       { id: 'd6', type: 'code', language: 'js', text: 'function height(n) {\n  return n ? 1 + Math.max(height(n.left), height(n.right)) : 0;\n}' },
     ],
   };
-  await prisma.note.create({ data: { userId: student.id, subjectId: subjects[0].id, title: '[Demo] Tổng quan CTDL', icon: '📘', content, contentText: content.blocks.map((b) => b.text).join('\n') } });
+  const contentText = content.blocks.map((b) => b.text).join('\n');
+  await prisma.note.create({
+    data: { userId: student.id, subjectId: subjects[0].id, title: '[Demo] Tổng quan CTDL', icon: '📘', content, contentText },
+  });
 
   const group = await prisma.group.create({
-    data: { ownerId: student.id, name: '[Demo] Nhóm học CTDL', description: 'Nhóm học tập mẫu', joinCode: 'DEMO2026', members: { create: [{ userId: student.id, role: 'LEADER' }, { userId: friend.id, role: 'MEMBER' }] } },
+    data: {
+      ownerId: student.id,
+      name: '[Demo] Nhóm học CTDL',
+      description: 'Nhóm học tập mẫu',
+      joinCode: 'DEMO2026',
+      members: { create: [{ userId: student.id, role: 'LEADER' }, { userId: friend.id, role: 'MEMBER' }] },
+    },
   });
-  await prisma.task.create({ data: { userId: student.id, groupId: group.id, assigneeId: friend.id, title: '[Demo] Chuẩn bị slide thuyết trình', dueAt: new Date(Date.now() + 4 * 86400000) } });
+  await prisma.task.create({
+    data: {
+      userId: student.id,
+      groupId: group.id,
+      assigneeId: friend.id,
+      title: '[Demo] Chuẩn bị slide thuyết trình',
+      dueAt: new Date(Date.now() + 4 * 86400000),
+    },
+  });
 
   await prisma.post.create({
-    data: { authorId: student.id, type: 'ARTICLE', title: '[Demo] Mẹo học Cấu trúc dữ liệu hiệu quả', content: '## Mẹo\n\n- Vẽ hình minh họa cho mỗi thao tác\n- Tự cài đặt lại từ đầu\n- Luyện bài tập theo chủ đề', subjectName: 'Cấu trúc dữ liệu', topic: 'Phương pháp học' },
+    data: {
+      authorId: student.id,
+      type: 'ARTICLE',
+      title: '[Demo] Mẹo học Cấu trúc dữ liệu hiệu quả',
+      content: '## Mẹo\n\n- Vẽ hình minh họa cho mỗi thao tác\n- Tự cài đặt lại từ đầu\n- Luyện bài tập theo chủ đề',
+      subjectName: 'Cấu trúc dữ liệu',
+      topic: 'Phương pháp học',
+    },
   });
 
   console.log('• Đã tạo dữ liệu DEMO (development):');
   console.log('    demo.student@universe.local / demo.admin@universe.local / demo.moderator@universe.local');
   console.log(`    Mật khẩu: ${process.env.SEED_DEMO_PASSWORD ? '(giá trị SEED_DEMO_PASSWORD)' : DEMO_PASSWORD}`);
-  void admin;
+}
+
+/** Thứ 2 của tuần chứa ngày đã cho (theo UTC). getUTCDay(): Chủ nhật = 0 nên đổi thành 7. */
+function mondayOfWeek(date) {
+  const weekday = date.getUTCDay() || 7;
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() - (weekday - 1)));
+}
+
+/** "1,2,3" cho buổi học từ tiết 1 tới tiết 3. */
+function periodList(startPeriod, endPeriod) {
+  const periods = [];
+  for (let p = startPeriod; p <= endPeriod; p++) periods.push(p);
+  return periods.join(',');
+}
+
+/** Tạo một môn demo: môn → giai đoạn học → các buổi trong tuần → từng buổi học cụ thể theo ngày. */
+async function createDemoSubject(userId, semesterId, s, start, end) {
+  const subject = await prisma.subject.create({
+    data: { userId, semesterId, name: s.name, code: s.code, credits: s.credits, color: s.color, classCode: `${s.code}-01` },
+  });
+  const period = await prisma.schedulePeriod.create({
+    data: { subjectId: subject.id, startDate: d(start), endDate: d(end), rawText: '[Dữ liệu demo]' },
+  });
+  for (const x of s.sessions) {
+    const session = await prisma.classSession.create({
+      data: { periodId: period.id, dayOfWeek: x.day, startPeriod: x.s, endPeriod: x.e, periods: periodList(x.s, x.e), room: x.room },
+    });
+    const meetings = [];
+    for (const date of expandDates(start, end, x.day)) {
+      meetings.push({ userId, subjectId: subject.id, sessionId: session.id, date: d(date), startPeriod: x.s, endPeriod: x.e, room: x.room });
+    }
+    await prisma.classMeeting.createMany({ data: meetings });
+  }
+  return subject.id;
 }
 
 try {

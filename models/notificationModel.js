@@ -20,8 +20,30 @@ const TYPE_SETTING = {
 
 const DEFAULT_SETTINGS = { taskReminders: true, groupActivity: true, communityActivity: true, documentProcessing: true };
 
+/** Cài đặt người dùng đã lưu ghi đè lên mặc định; dữ liệu lưu không phải object thì dùng mặc định. */
 function effectiveSettings(raw) {
-  return { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
+  if (raw && typeof raw === 'object') return { ...DEFAULT_SETTINGS, ...raw };
+  return { ...DEFAULT_SETTINGS };
+}
+
+/** Nhận 1 id hoặc mảng id; bỏ giá trị rỗng và id trùng. */
+function uniqueUserIds(userIds) {
+  const list = Array.isArray(userIds) ? userIds : [userIds];
+  const ids = new Set();
+  for (const id of list) {
+    if (id) ids.add(id);
+  }
+  return [...ids];
+}
+
+/** Lọc ra những người đang BẬT loại thông báo ứng với khóa cài đặt `key`. */
+async function usersWithSettingOn(ids, key) {
+  const users = await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, notificationSettings: true } });
+  const result = [];
+  for (const u of users) {
+    if (effectiveSettings(u.notificationSettings)[key]) result.push(u.id);
+  }
+  return result;
 }
 
 /**
@@ -29,25 +51,27 @@ function effectiveSettings(raw) {
  * Lỗi không làm hỏng nghiệp vụ chính.
  */
 async function notify(userIds, { type, title, body, link }) {
-  const ids = [...new Set([].concat(userIds).filter(Boolean))];
+  const ids = uniqueUserIds(userIds);
   if (!ids.length) return;
   try {
+    // Loại thông báo có khóa cài đặt => chỉ gửi cho người đang bật; không có khóa => gửi cho tất cả
     const key = TYPE_SETTING[type];
     let targets = ids;
-    if (key) {
-      const users = await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, notificationSettings: true } });
-      targets = users.filter((u) => effectiveSettings(u.notificationSettings)[key]).map((u) => u.id);
-    }
+    if (key) targets = await usersWithSettingOn(ids, key);
     if (!targets.length) return;
-    await prisma.notification.createMany({
-      data: targets.map((userId) => ({
+
+    // Cắt nội dung theo độ dài cột trong bảng Notification
+    const rows = [];
+    for (const userId of targets) {
+      rows.push({
         userId,
         type,
         title: String(title).slice(0, 191),
         body: body ? String(body).slice(0, 500) : null,
         link: link ? String(link).slice(0, 255) : null,
-      })),
-    });
+      });
+    }
+    await prisma.notification.createMany({ data: rows });
   } catch (err) {
     logger.warn('Không tạo được thông báo', { type, error: err.message });
   }

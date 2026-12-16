@@ -110,6 +110,12 @@ export const getFileText = async (req, res) => {
   res.status(200).json({ success: true, message: 'Thành công', data: text });
 };
 
+// GET /api/v1/drive/files/:id/chunks/:chunkIndex – một đoạn được trích dẫn (mở từ nguồn của UniAI)
+export const getFileChunk = async (req, res) => {
+  const chunk = await DriveModel.getChunk(req.user.id, req.params.id, req.params.chunkIndex);
+  res.status(200).json({ success: true, message: 'Thành công', data: chunk });
+};
+
 // ---------- Xử lý tài liệu và AI ----------
 
 // POST /api/v1/drive/files/:id/reprocess

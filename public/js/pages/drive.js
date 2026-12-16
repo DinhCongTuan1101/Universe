@@ -1,10 +1,15 @@
 import { h, icon, btn, debounce } from '../core/dom.js';
 import { api, download } from '../core/api.js';
-import { query, setQuery } from '../core/router.js';
+import { navigate, query, setQuery } from '../core/router.js';
 import { store } from '../core/store.js';
-import { toast, showError, modal, confirmDialog, promptDialog, drawer, menu, emptyState, errorState, skeleton, select, field, withLoading } from '../core/ui.js';
+import { toast, showError, modal, confirmDialog, promptDialog, viewer, menu, emptyState, errorState, skeleton, select, field, withLoading } from '../core/ui.js';
 import { fileSize, relativeTime, fmtDateTime, FILE_ICONS } from '../core/format.js';
 import { renderMarkdown } from '../core/markdown.js';
+import { markdownToBlocks } from './notes.js';
+
+const NOTE_PREFILL_CHARS = 50000; // nội dung file dài hơn => chỉ đưa phần đầu vào ghi chú
+const NOTE_BLOCK_CHARS = 20000; // giới hạn chữ của một khối ghi chú (noteValidator)
+const NOTE_MAX_BLOCKS = 2900; // noteValidator cho tối đa 3000 khối, chừa chỗ cho khối liên kết nguồn
 
 const DOC_STATUS = {
   UPLOADED: ['Chờ xử lý', 'info'],
@@ -275,6 +280,7 @@ export function mount(container) {
       own ? { label: f.favorite ? 'Bỏ yêu thích' : 'Yêu thích', icon: 'star', onClick: () => favToggle('FILE', f.id, f.favorite) } : null,
       own ? { label: 'Đổi tên', icon: 'edit', onClick: () => renameFile(f) } : null,
       own ? { label: 'Di chuyển', icon: 'move', onClick: () => moveFile(f) } : null,
+      own ? { label: 'Chia sẻ lên UniShare', icon: 'share', onClick: () => navigate(`/share/new?fileId=${f.id}`) } : null,
       own ? { label: 'Tạo bản sao', icon: 'copy', onClick: () => api.post(`/drive/files/${f.id}/copy`, {}).then(() => (toast('Đã sao chép'), load(), loadMeta())).catch(showError) } : null,
       own ? 'sep' : null,
       own ? { label: 'Xóa', icon: 'trash', danger: true, onClick: () => deleteFile(f) } : null,
@@ -329,57 +335,132 @@ export function mount(container) {
     return v === 'ok' ? chosen : undefined;
   }
 
-  // ---------------------------------------------------------------- File detail drawer
-  async function openFile(id) {
+  // ---------------------------------------------------------------- Xem tài liệu toàn màn hình
+  // focus = { page, chunk } khi mở từ nguồn trích dẫn: PDF nhảy tới trang, hiện đoạn được trích
+  let fileViewer = null; // trình xem đang mở (đóng "im lặng" khi rời trang hoặc mở file khác)
+  const closeViewerSilently = () => {
+    if (!fileViewer) return;
+    fileViewer.silent = true;
+    fileViewer.close();
+  };
+
+  /**
+   * Xem tài liệu toàn màn hình: vùng tài liệu chiếm phần lớn màn hình; thông tin, xử lý văn bản,
+   * ghi chú và UniAI nằm ở panel phụ (tab). focus = { page, chunk } khi mở từ nguồn trích dẫn.
+   */
+  async function openFile(id, focus = {}) {
     setQuery({ file: id });
     let f;
     try {
       f = await api.get(`/drive/files/${id}`);
     } catch (e) {
-      setQuery({ file: null });
+      setQuery({ file: null, page: null, chunk: null });
       return showError(e);
     }
+    closeViewerSilently();
     const own = f.isOwner;
-    const previewBox = h('div', { class: 'file-preview' });
+    const previewBox = h('div', { class: 'file-preview fv-preview' });
     const aiBox = h('div');
-    const d = drawer({
+    const cited = citedChunkBox(f, focus.chunk);
+    const subtitle = [f.extension.toUpperCase(), fileSize(f.size), `Cập nhật ${fmtDateTime(f.updatedAt)}`, !own ? `Chủ sở hữu: ${f.user.fullName}` : null].filter(Boolean).join(' · ');
+
+    const favButton = () =>
+      own
+        ? btn('', {
+            icon: 'star',
+            size: 'sm',
+            title: f.favorite ? 'Bỏ yêu thích' : 'Yêu thích',
+            variant: f.favorite ? 'soft' : '',
+            onClick: () =>
+              favToggle('FILE', f.id, f.favorite).then(() => {
+                f.favorite = !f.favorite;
+                ctl.setActions(actions()); // giữ trình xem mở, chỉ đổi trạng thái nút
+              }),
+          })
+        : null;
+    const actions = () => [
+      btn('Tải xuống', { icon: 'download', size: 'sm', onClick: () => download(`/drive/files/${f.id}/download`, f.originalName).catch(showError) }),
+      favButton(),
+      own ? btn('Đổi tên', { icon: 'edit', size: 'sm', onClick: () => (ctl.close(), renameFile(f)) }) : null,
+      own ? btn('', { icon: 'trash', size: 'sm', title: 'Xóa', onClick: () => deleteFile(f, () => ctl.close()) }) : null,
+    ];
+    const info = [
+      f.breadcrumb?.length ? h('div', { class: 'breadcrumb' }, icon('folder', { size: 13 }), f.breadcrumb.map((b) => b.name).join(' / ')) : null,
+      h('div', { class: 'row wrap' }, h('span', { class: 'badge' }, f.extension.toUpperCase()), h('span', { class: 'badge' }, fileSize(f.size)), h('span', { class: 'badge' }, `Cập nhật ${fmtDateTime(f.updatedAt)}`), !own ? h('span', { class: 'badge info' }, `Chủ sở hữu: ${f.user.fullName}`) : null),
+      docStatusBox(f),
+      own ? metaEditor(f) : null,
+    ];
+    const tabs = [{ id: 'info', label: 'Thông tin', icon: 'info', content: info }];
+    if (f.document) tabs.push({ id: 'ai', label: 'UniAI', icon: 'sparkles', content: aiBox });
+
+    const ctl = viewer({
       title: f.originalName,
-      wide: true,
-      onClose: () => setQuery({ file: null }),
-      body: [
-        h('div', { class: 'row wrap mb-16' }, h('span', { class: 'badge' }, f.extension.toUpperCase()), h('span', { class: 'badge' }, fileSize(f.size)), h('span', { class: 'badge' }, `Cập nhật ${fmtDateTime(f.updatedAt)}`), !own ? h('span', { class: 'badge info' }, `Chủ sở hữu: ${f.user.fullName}`) : null),
-        f.breadcrumb?.length ? h('div', { class: 'breadcrumb' }, icon('folder', { size: 13 }), f.breadcrumb.map((b) => b.name).join(' / ')) : null,
-        previewBox,
-        docStatusBox(f),
-        aiBox,
-        own ? metaEditor(f) : null,
-      ],
-      footer: () => [
-        btn('Tải xuống', { icon: 'download', onClick: () => download(`/drive/files/${f.id}/download`, f.originalName).catch(showError) }),
-        own ? btn('', { icon: 'star', title: f.favorite ? 'Bỏ yêu thích' : 'Yêu thích', variant: f.favorite ? 'soft' : '', onClick: () => favToggle('FILE', f.id, f.favorite).then(() => d.close()) }) : null,
-        own ? btn('', { icon: 'trash', title: 'Xóa', onClick: () => deleteFile(f, () => d.close()) }) : null,
-        h('div', { class: 'spacer' }),
-        own ? btn('Đổi tên', { icon: 'edit', onClick: () => (d.close(), renameFile(f)) }) : null,
-      ],
+      subtitle,
+      actions: actions(),
+      main: [cited, previewBox],
+      tabs,
+      onClose: () => {
+        if (fileViewer === ctl) fileViewer = null;
+        if (!ctl.silent) setQuery({ file: null, page: null, chunk: null });
+      },
     });
-    renderPreview(f, previewBox);
+    fileViewer = ctl;
+    renderPreview(f, previewBox, focus.page, cited?.chunkPromise);
     renderAi(f, aiBox);
   }
 
-  function renderPreview(f, box) {
+  /**
+   * Đoạn văn bản được UniAI / nguồn quiz trích dẫn (chunkIndex tính từ 0), hiện ở đầu vùng tài liệu
+   * (thu gọn được). Không có chunk => không hiện gì. box.chunkPromise: nội dung đoạn để tô sáng trong bản xem trước.
+   */
+  function citedChunkBox(f, chunkIndex) {
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0) return null;
+    const content = h('div', { class: 'fv-cited-text small' }, h('div', { class: 'spinner' }));
+    const box = h('details', { class: 'card fv-cited', open: true }, h('summary', { class: 'row' }, h('span', { class: 'ai-tag' }, icon('book'), 'Đoạn được trích dẫn')), content);
+    box.chunkPromise = api
+      .get(`/drive/files/${f.id}/chunks/${chunkIndex}`)
+      .then((c) => {
+        const where = [c.pageNumber ? `Trang ${c.pageNumber}` : null, `Đoạn ${c.chunkIndex + 1}`].filter(Boolean).join(' · ');
+        box.querySelector('summary').append(h('span', { class: 'badge' }, where));
+        content.replaceChildren(h('div', { style: { whiteSpace: 'pre-wrap' } }, c.content));
+        return c;
+      })
+      .catch((e) => {
+        content.replaceChildren(h('div', { class: 'small muted' }, e.message));
+        return null;
+      });
+    return box;
+  }
+
+  /** Tô sáng đoạn được trích dẫn trong bản xem trước dạng chữ (nếu tìm thấy) và cuộn tới đó. */
+  function highlightCited(pre, text, chunk) {
+    const probe = chunk?.content?.trim().slice(0, 60);
+    const at = probe ? text.indexOf(probe) : -1;
+    if (at < 0) {
+      pre.replaceChildren(h('pre', {}, text));
+      return;
+    }
+    const end = Math.min(text.length, at + chunk.content.trim().length);
+    const mark = h('mark', { class: 'fv-mark' }, text.slice(at, end));
+    pre.replaceChildren(h('pre', {}, text.slice(0, at), mark, text.slice(end)));
+    requestAnimationFrame(() => mark.scrollIntoView({ block: 'center' }));
+  }
+
+  /** Bản xem trước chiếm toàn bộ vùng tài liệu (co giãn theo cửa sổ). page: trang PDF; chunkPromise: đoạn cần tô sáng. */
+  function renderPreview(f, box, page, chunkPromise) {
     const url = `/api/v1/drive/files/${f.id}/preview`;
-    if (['png', 'jpg', 'gif', 'webp'].includes(f.extension)) box.append(h('img', { src: url, alt: f.originalName, style: { maxHeight: '420px', display: 'block', margin: '0 auto', borderRadius: '8px' } }));
-    else if (f.extension === 'pdf') box.append(h('iframe', { src: url, title: f.originalName, style: { width: '100%', height: '460px', border: '1px solid var(--border)', borderRadius: '8px' } }));
+    if (['png', 'jpg', 'gif', 'webp'].includes(f.extension)) box.append(h('img', { class: 'fv-image', src: url, alt: f.originalName }));
+    // #page=N: trình xem PDF của trình duyệt mở thẳng tới trang N
+    else if (f.extension === 'pdf') box.append(h('iframe', { class: 'fv-pdf', src: page ? `${url}#page=${page}` : url, title: f.originalName }));
     else if (['txt', 'md', 'csv', 'docx'].includes(f.extension)) {
-      const pre = h('div', { class: 'text-preview' }, h('div', { class: 'spinner' }));
+      const pre = h('div', { class: 'text-preview fv-text' }, h('div', { class: 'spinner' }));
       box.append(pre);
-      api
-        .get(`/drive/files/${f.id}/text`)
-        .then((t) => {
+      Promise.all([api.get(`/drive/files/${f.id}/text`), chunkPromise || null])
+        .then(([t, chunk]) => {
           if (t.status !== 'READY') pre.replaceChildren(h('div', { class: 'muted small' }, t.errorMessage || 'Nội dung đang được xử lý, hãy mở lại sau ít giây.'));
-          else if (f.extension === 'md') pre.replaceChildren(renderMarkdown(t.text.slice(0, 30000)));
+          else if (f.extension === 'md' && !chunk) pre.replaceChildren(renderMarkdown(t.text.slice(0, 30000)));
           else {
-            pre.replaceChildren(h('pre', {}, t.text.slice(0, 30000)));
+            highlightCited(pre, t.text.slice(0, 30000), chunk);
             if (t.text.length > 30000 || t.truncated) pre.append(h('div', { class: 'tiny muted' }, '… (đã rút gọn bản xem trước)'));
           }
         })
@@ -396,6 +477,7 @@ export function mount(container) {
       { class: 'card card-pad mt-16' },
       h('div', { class: 'row' }, h('div', { class: 'section-title', style: { margin: 0 } }, 'Xử lý văn bản'), h('span', { class: `badge ${tone}` }, label), h('div', { class: 'spacer' }), s.status === 'FAILED' && f.isOwner ? btn('Thử lại', { icon: 'refresh', size: 'xs', onClick: () => api.post(`/drive/files/${f.id}/reprocess`).then(() => (toast('Đã đưa vào hàng đợi'), load())).catch(showError) }) : null),
       s.status === 'READY' ? h('div', { class: 'small muted mt-8' }, `${s.charCount.toLocaleString('vi-VN')} ký tự${s.pageCount ? ` · ${s.pageCount} trang` : ''} · ${s.chunkCount} đoạn · ${s.embeddedCount ? `đã tạo embedding ${s.embeddedCount}/${s.chunkCount} đoạn (${s.embeddingModel})` : 'chưa tạo embedding (tìm kiếm theo từ khóa)'}`) : null,
+      s.status === 'READY' ? h('div', { class: 'mt-8' }, btn('Tạo ghi chú từ nội dung', { size: 'xs', icon: 'note', onClick: (e) => noteFromFileText(e, f) })) : null,
       s.errorMessage ? h('div', { class: 'small danger-text mt-8' }, s.errorMessage) : null
     );
   }
@@ -437,7 +519,10 @@ export function mount(container) {
                 })
               )
             );
-          } else out.replaceChildren(h('div', { class: 'card card-pad' }, h('div', { class: 'ai-tag mb-8' }, icon('sparkles'), r.title), renderMarkdown(r.content), r.truncated ? h('div', { class: 'tiny muted mt-8' }, 'Tài liệu dài – AI chỉ đọc phần đầu tài liệu.') : null));
+          } else {
+            const saveBtn = btn('Lưu thành ghi chú', { size: 'sm', icon: 'note', onClick: () => saveAsNote(f, { title: `${r.title}: ${baseName(f.originalName)}`, markdown: r.content, fromAi: true }) });
+            out.replaceChildren(h('div', { class: 'card card-pad' }, h('div', { class: 'ai-tag mb-8' }, icon('sparkles'), r.title), renderMarkdown(r.content), r.truncated ? h('div', { class: 'tiny muted mt-8' }, 'Tài liệu dài – AI chỉ đọc phần đầu tài liệu.') : null, h('div', { class: 'row mt-8' }, saveBtn)));
+          }
         } catch (err) {
           showError(err);
         }
@@ -474,6 +559,63 @@ export function mount(container) {
               ]
       )
     );
+  }
+
+  // ---------------------------------------------------------------- Lưu thành UniNote
+  /** Nội dung văn bản đã trích xuất của file => mở hộp thoại xem/sửa trước khi lưu ghi chú. */
+  async function noteFromFileText(e, f) {
+    await withLoading(e.currentTarget, async () => {
+      try {
+        const t = await api.get(`/drive/files/${f.id}/text`);
+        if (t.status !== 'READY' || !t.text.trim()) return toast.warning('Tài liệu chưa có nội dung văn bản');
+        const cut = t.truncated || t.text.length > NOTE_PREFILL_CHARS;
+        saveAsNote(f, { title: baseName(f.originalName), markdown: t.text.slice(0, NOTE_PREFILL_CHARS), fromAi: false, cut });
+      } catch (err) {
+        showError(err);
+      }
+    });
+  }
+
+  /**
+   * Hộp thoại "Lưu thành ghi chú": người dùng ĐỌC và SỬA nội dung trước, chỉ lưu khi bấm "Lưu ghi chú".
+   * Cuối ghi chú có liên kết về tài liệu gốc để mở lại khi cần.
+   */
+  function saveAsNote(f, { title, markdown, fromAi, cut = false }) {
+    const titleInput = h('input', { class: 'input', value: title.slice(0, 255), maxlength: 255 });
+    const subject = select([{ value: '', label: '— Không gắn môn —' }, ...state.subjects.map((s) => ({ value: s.id, label: s.name }))], f.subjectId || '');
+    const text = h('textarea', { class: 'textarea', rows: 14, value: markdown });
+    const notice = fromAi
+      ? h('div', { class: 'alert warning mb-16' }, icon('alert'), 'Nội dung do UniAI tạo có thể chưa chính xác – hãy đọc, đối chiếu tài liệu và sửa trước khi lưu.')
+      : h('div', { class: 'alert info mb-16' }, icon('info'), cut ? `Tài liệu dài – chỉ đưa ${NOTE_PREFILL_CHARS.toLocaleString('vi-VN')} ký tự đầu vào ghi chú. Bạn có thể sửa trước khi lưu.` : 'Nội dung trích từ tài liệu – bạn có thể sửa trước khi lưu.');
+    modal({
+      title: 'Lưu thành ghi chú',
+      icon: 'note',
+      size: 'wide',
+      body: [notice, field('Tiêu đề', titleInput), field('Môn học', subject), field('Nội dung (Markdown)', text)],
+      footer: (close) => [
+        btn('Hủy', { onClick: () => close() }),
+        btn('Lưu ghi chú', {
+          icon: 'check',
+          variant: 'primary',
+          onClick: (e) =>
+            withLoading(e.currentTarget, async () => {
+              const blocks = noteBlocks(text.value);
+              if (!blocks.length) return toast.error('Nội dung ghi chú đang trống');
+              if (blocks.length > NOTE_MAX_BLOCKS) return toast.error(`Nội dung quá dài (${blocks.length} dòng) – hãy rút gọn còn tối đa ${NOTE_MAX_BLOCKS} dòng`);
+              // Liên kết về tài liệu gốc (khối link yêu cầu địa chỉ đầy đủ http(s)://)
+              blocks.push({ id: blockId(), type: 'divider', text: '' }, { id: blockId(), type: 'link', text: `Nguồn: ${f.originalName}`, url: `${location.origin}/drive?file=${f.id}` });
+              try {
+                const note = await api.post('/notes', { title: titleInput.value.trim() || baseName(f.originalName), subjectId: subject.value || null, content: { blocks } });
+                close();
+                toast('Đã lưu ghi chú');
+                navigate(`/notes/${note.id}`);
+              } catch (err) {
+                showError(err);
+              }
+            }),
+        }),
+      ],
+    });
   }
 
   async function enableEmbeddings(e, f) {
@@ -560,17 +702,44 @@ export function mount(container) {
 
   loadMeta();
   load().then(() => {
-    if (q.file) openFile(Number(q.file));
+    if (q.file) openFile(Number(q.file), { page: Number(q.page) || null, chunk: q.chunk === undefined ? null : Number(q.chunk) });
     if (q.upload) fileInput.click();
   });
 
   return () => {
+    closeViewerSilently(); // rời trang (vd. bấm link nguồn / Tạo quiz) => đóng trình xem, không sửa URL trang mới
     clearTimeout(pollTimer);
     window.removeEventListener('dragenter', onDragEnter);
     window.removeEventListener('dragleave', onDragLeave);
     window.removeEventListener('dragover', onDragOver);
     window.removeEventListener('drop', onDrop);
   };
+}
+
+const baseName = (name) => name.replace(/\.[^.]+$/, '');
+const blockId = () => `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+
+/** Markdown => khối ghi chú; khối quá dài được cắt thành nhiều khối để không vượt giới hạn của UniNote. */
+function noteBlocks(md) {
+  const result = [];
+  for (const block of markdownToBlocks(md)) {
+    if (block.text.length <= NOTE_BLOCK_CHARS) {
+      result.push(block);
+      continue;
+    }
+    for (let i = 0; i < block.text.length; i += NOTE_BLOCK_CHARS) {
+      result.push({ ...block, id: blockId(), text: block.text.slice(i, i + NOTE_BLOCK_CHARS) });
+    }
+  }
+  return result;
+}
+
+/** Link mở đúng file; kèm trang (PDF nhảy tới trang) và đoạn (hiện đoạn được trích dẫn). */
+export function sourceHref(s) {
+  const params = new URLSearchParams({ file: s.fileId });
+  if (s.pageNumber) params.set('page', s.pageNumber);
+  if (Number.isInteger(s.chunkIndex)) params.set('chunk', s.chunkIndex);
+  return `/drive?${params}`;
 }
 
 /** Thẻ câu trả lời RAG kèm nguồn tham chiếu */
@@ -582,12 +751,13 @@ export function answerCard(r) {
     { class: 'card card-pad' },
     h('div', { class: 'row mb-8' }, h('span', { class: 'ai-tag' }, icon('sparkles'), 'Câu trả lời'), h('span', { class: `badge ${r.method === 'semantic' ? 'violet' : ''}` }, r.method === 'semantic' ? 'Truy xuất ngữ nghĩa (embedding)' : 'Truy xuất theo từ khóa')),
     renderMarkdown(r.answer, { onCite: highlight }),
+    r.uncited && r.sources?.length ? h('div', { class: 'tiny muted mt-8' }, 'AI không đánh số trích dẫn – dưới đây là các đoạn tài liệu đã dùng để trả lời.') : null,
     r.sources?.length
       ? [
           h('div', { class: 'section-title mt-16' }, 'Nguồn tham chiếu'),
           sources,
           ...r.sources.map((s) => {
-            sources.append(h('div', { class: 'source-item', 'data-ref': s.ref }, h('div', { class: 'row small' }, h('span', { class: 'badge primary' }, s.ref), h('a', { href: `/drive?file=${s.fileId}`, class: 'bold truncate' }, s.fileName), h('span', { class: 'muted tiny' }, [s.pageNumber ? `trang ${s.pageNumber}` : null, `đoạn ${s.chunkIndex + 1}`].filter(Boolean).join(' · '))), h('div', { class: 'tiny muted' }, `“${s.excerpt}…”`)));
+            sources.append(h('div', { class: 'source-item', 'data-ref': s.ref }, h('div', { class: 'row small' }, h('span', { class: 'badge primary' }, s.ref), h('a', { href: sourceHref(s), class: 'bold truncate', title: 'Mở tài liệu tại đoạn này' }, s.fileName), h('span', { class: 'muted tiny' }, [s.pageNumber ? `trang ${s.pageNumber}` : null, `đoạn ${s.chunkIndex + 1}`].filter(Boolean).join(' · '))), h('div', { class: 'tiny muted' }, `“${s.excerpt}…”`)));
             return null;
           }),
         ]

@@ -30,8 +30,11 @@ async function ownSheet(userId, workbookId, sheetId) {
 }
 
 async function getAll(userId, { search, subjectId }) {
+  const where = { userId, deletedAt: null };
+  if (search) where.title = { contains: search };
+  if (subjectId) where.subjectId = subjectId;
   const rows = await prisma.workbook.findMany({
-    where: { userId, deletedAt: null, ...(search ? { title: { contains: search } } : {}), ...(subjectId ? { subjectId } : {}) },
+    where,
     include: { subject: { select: { id: true, name: true, color: true } }, _count: { select: { sheets: true } } },
     orderBy: { updatedAt: 'desc' },
   });
@@ -157,13 +160,23 @@ function sheetFromSheetJS(ws) {
         if (!cell) continue;
         const key = refName(c, r);
         if (cell.f) cells[key] = { v: `=${cell.f}` };
-        else if (cell.v !== undefined && cell.v !== null && cell.v !== '') {
-          cells[key] = { v: cell.t === 'd' ? cell.w || String(cell.v) : cell.t === 'n' ? String(cell.v) : String(cell.w ?? cell.v) };
-        }
+        else if (cell.v !== undefined && cell.v !== null && cell.v !== '') cells[key] = { v: importedCellText(cell) };
       }
     }
   }
   return { cells, rowCount, colCount };
+}
+
+/**
+ * Giá trị ô khi nhập từ Excel (thư viện xlsx: t = kiểu ô, v = giá trị gốc, w = chữ đã định dạng).
+ *  - Ngày: lấy chữ hiển thị (vd. "15/09/2025") thay vì số seri ngày của Excel.
+ *  - Số: lấy giá trị gốc để không mất chữ số do định dạng làm tròn.
+ *  - Kiểu khác: ưu tiên chữ hiển thị.
+ */
+function importedCellText(cell) {
+  if (cell.t === 'd') return cell.w || String(cell.v);
+  if (cell.t === 'n') return String(cell.v);
+  return String(cell.w ?? cell.v);
 }
 
 async function importFile(userId, file, { title }) {
@@ -245,14 +258,34 @@ async function exportFile(userId, id, { format, sheetId }) {
     const csv = XLSX.utils.sheet_to_csv(wb.Sheets[wb.SheetNames[0]]);
     return { buffer: Buffer.from(`﻿${csv}`, 'utf8'), name: `${safe}.csv`, mime: 'text/csv; charset=utf-8' };
   }
-  return { buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), name: `${safe}.xlsx`, mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+  return {
+    buffer: XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }),
+    name: `${safe}.xlsx`,
+    mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  };
 }
 
 // ------------------------------------------------------------------ AI
+/** Tên các hàm trong công thức mà UniSheet chưa hỗ trợ (duyệt toàn bộ cây cú pháp). */
+function findUnsupportedFunctions(node, found = []) {
+  if (!node) return found;
+  if (node.type === 'func' && !SUPPORTED_FUNCTIONS.includes(node.name)) found.push(node.name);
+  // Nút con có thể nằm ở args (đối số hàm), left/right (phép toán hai ngôi) hoặc arg (phép toán một ngôi)
+  if (node.args) {
+    for (const child of node.args) findUnsupportedFunctions(child, found);
+  }
+  findUnsupportedFunctions(node.left, found);
+  findUnsupportedFunctions(node.right, found);
+  findUnsupportedFunctions(node.arg, found);
+  return found;
+}
+
 async function aiSuggestFormula(userId, { description, context }) {
+  let content = `Yêu cầu: ${description}\n`;
+  if (context) content += `Ngữ cảnh dữ liệu (CSV, dòng đầu có thể là tiêu đề):\n${context}`;
   const { data } = await AiModel.completeJson(userId, 'sheet.formula', {
     system: aiPrompts.SHEET_FORMULA,
-    messages: [{ role: 'user', content: `Yêu cầu: ${description}\n${context ? `Ngữ cảnh dữ liệu (CSV, dòng đầu có thể là tiêu đề):\n${context}` : ''}` }],
+    messages: [{ role: 'user', content }],
     maxTokens: 500,
   });
   let formula = String(data?.formula || '').trim();
@@ -262,15 +295,7 @@ async function aiSuggestFormula(userId, { description, context }) {
   let error = null;
   try {
     const ast = parseFormula(formula.slice(1));
-    const unsupported = [];
-    (function walk(n) {
-      if (!n) return;
-      if (n.type === 'func' && !SUPPORTED_FUNCTIONS.includes(n.name)) unsupported.push(n.name);
-      if (n.args) n.args.forEach(walk);
-      if (n.left) walk(n.left);
-      if (n.right) walk(n.right);
-      if (n.arg) walk(n.arg);
-    })(ast);
+    const unsupported = findUnsupportedFunctions(ast);
     if (unsupported.length) error = `Công thức dùng hàm chưa hỗ trợ: ${unsupported.join(', ')}`;
     else valid = true;
   } catch (e) {
@@ -280,13 +305,36 @@ async function aiSuggestFormula(userId, { description, context }) {
 }
 
 async function aiExplainFormula(userId, { formula }) {
-  const r = await AiModel.complete(userId, 'sheet.explain', { system: aiPrompts.SHEET_EXPLAIN, messages: [{ role: 'user', content: formula }], maxTokens: 600 });
+  const r = await AiModel.complete(userId, 'sheet.explain', {
+    system: aiPrompts.SHEET_EXPLAIN,
+    messages: [{ role: 'user', content: formula }],
+    maxTokens: 600,
+  });
   return { content: r.text };
 }
 
 async function aiAnalyze(userId, { csv }) {
-  const r = await AiModel.complete(userId, 'sheet.analyze', { system: aiPrompts.SHEET_ANALYZE, messages: [{ role: 'user', content: csv.slice(0, 12000) }] });
+  const r = await AiModel.complete(userId, 'sheet.analyze', {
+    system: aiPrompts.SHEET_ANALYZE,
+    messages: [{ role: 'user', content: csv.slice(0, 12000) }], // giới hạn độ dài dữ liệu gửi AI
+  });
   return { content: r.text };
 }
 
-export const SheetModel = { getAll, create, getById, update, delete: remove, addSheet, saveSheet, deleteSheet, duplicateSheet, importFile, exportFile, aiSuggestFormula, aiExplainFormula, aiAnalyze, LIMITS };
+export const SheetModel = {
+  getAll,
+  create,
+  getById,
+  update,
+  delete: remove,
+  addSheet,
+  saveSheet,
+  deleteSheet,
+  duplicateSheet,
+  importFile,
+  exportFile,
+  aiSuggestFormula,
+  aiExplainFormula,
+  aiAnalyze,
+  LIMITS,
+};

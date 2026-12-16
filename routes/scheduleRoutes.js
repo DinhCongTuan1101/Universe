@@ -8,18 +8,22 @@ import {
   getSubjects,
   getSubjectOptions,
   getSubjectById,
+  checkSubjectConflicts,
   createSubject,
   updateSubject,
   deleteSubject,
   getMeetings,
+  getTaskSessions,
   getMeetingById,
   updateMeeting,
+  deleteMeeting,
   getConflicts,
   getAdapters,
   downloadTemplate,
   getImports,
   previewImport,
   revalidateImport,
+  checkImportConflicts,
   confirmImport,
   cancelImport,
 } from '../controllers/scheduleController.js';
@@ -33,10 +37,12 @@ import {
   validateSubjectList,
   validateCreateSubject,
   validateUpdateSubject,
+  validateCheckSubjectConflicts,
   validateMeetingList,
   validateUpdateMeeting,
   validateRevalidateImport,
   validateConfirmImport,
+  validateCheckImportConflicts,
 } from '../middlewares/validators/scheduleValidator.js';
 
 const router = Router();
@@ -53,14 +59,17 @@ router.delete('/semesters/:id', validateId, deleteSemester);
 router.get('/subjects', validateSubjectList, getSubjects);
 router.get('/subjects/options', getSubjectOptions);
 router.get('/subjects/:id', validateId, getSubjectById);
+router.post('/subjects/check-conflicts', validateCheckSubjectConflicts, checkSubjectConflicts); // chỉ kiểm tra, không lưu
 router.post('/subjects', validateCreateSubject, createSubject);
 router.patch('/subjects/:id', validateUpdateSubject, updateSubject);
 router.delete('/subjects/:id', validateId, deleteSubject);
 
 // Buổi học cụ thể theo ngày
 router.get('/meetings', validateMeetingList, getMeetings);
+router.get('/task-sessions', validateMeetingList, getTaskSessions); // phiên task đã xếp giờ (không phải buổi học)
 router.get('/meetings/:id', validateId, getMeetingById);
 router.patch('/meetings/:id', validateUpdateMeeting, updateMeeting);
+router.delete('/meetings/:id', validateId, deleteMeeting); // xóa đúng một buổi theo ngày
 router.get('/conflicts', validateMeetingList, getConflicts);
 
 // Nhập thời khóa biểu từ file
@@ -69,6 +78,7 @@ router.get('/import/template', downloadTemplate);
 router.get('/imports', getImports);
 router.post('/import/preview', uploadLimiter, uploadScheduleFile, previewImport);
 router.post('/import/:id/revalidate', validateRevalidateImport, revalidateImport);
+router.post('/import/:id/check-conflicts', validateCheckImportConflicts, checkImportConflicts); // chỉ kiểm tra, không lưu
 router.post('/import/:id/confirm', validateConfirmImport, confirmImport);
 router.delete('/import/:id', validateId, cancelImport);
 

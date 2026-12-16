@@ -13,6 +13,7 @@ const taskFields = z.object({
   subjectId: optionalId,
   classMeetingId: optionalId,
   parentId: optionalId,
+  startAt: optionalDateTime, // giờ bắt đầu phiên đã xếp giờ (dueAt = giờ kết thúc); null => bỏ lịch phiên
   dueAt: optionalDateTime,
   remindAt: optionalDateTime,
   priority: priority.optional(),
@@ -55,5 +56,37 @@ export const validateCreateSubtasks = validate({
       )
       .min(1)
       .max(20),
+  }),
+});
+
+// ---------- Xếp lịch làm (phiên làm) cho một công việc
+const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Giờ dạng HH:MM');
+const toMinutes = (text) => Number(text.slice(0, 2)) * 60 + Number(text.slice(3, 5));
+
+export const validateScheduleSuggestions = validate({
+  params: idParams,
+  query: z
+    .object({
+      totalMinutes: z.coerce.number().int().min(15).max(1440).default(60), // tổng thời lượng cần làm
+      sessionMinutes: z.coerce.number().int().min(15).max(240).default(60), // độ dài tối đa một phiên
+      windowStart: time.default('19:00'),
+      windowEnd: time.default('22:00'),
+      perDay: z.coerce.number().int().min(1).max(4).default(2),
+      deadline: optionalDateTime, // chỉ dùng khi công việc chưa có hạn chót
+    })
+    .refine((query) => toMinutes(query.windowStart) + Math.min(query.sessionMinutes, query.totalMinutes) <= toMinutes(query.windowEnd), {
+      message: 'Khung giờ mỗi ngày phải dài hơn một phiên (và kết thúc trong cùng ngày)',
+      path: ['windowEnd'],
+    }),
+});
+
+export const validateCreateWorkSessions = validate({
+  params: idParams,
+  body: z.object({
+    sessions: z
+      .array(z.object({ startAt: z.coerce.date(), endAt: z.coerce.date() }))
+      .min(1, 'Chọn ít nhất 1 phiên')
+      .max(20),
+    deadline: optionalDateTime,
   }),
 });

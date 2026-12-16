@@ -26,6 +26,8 @@ const question = z.object({
   explanation: optionalText(3000),
   difficulty: difficulty.default('MEDIUM'),
   topic: optionalText(120),
+  // Chỉ nhận số thứ tự đoạn; trang và đoạn trích do server tự lấy từ tài liệu nguồn của bộ
+  sourceChunkIndex: z.number().int().min(0).nullable().optional(),
 });
 
 const quizSet = z.object({

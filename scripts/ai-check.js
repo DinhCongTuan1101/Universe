@@ -7,8 +7,14 @@
 import { AiModel } from '../models/aiModel.js';
 import config from '../config/index.js';
 
+/** Chỉ hiện 4 ký tự đầu và 4 ký tự cuối của key để người dùng nhận ra đúng key đã nhập. */
+function maskApiKey(key) {
+  if (!key) return '(trống)';
+  return `${key.slice(0, 4)}…${key.slice(-4)} (${key.length} ký tự)`;
+}
+
 async function main() {
-  const masked = config.ai.apiKey ? `${config.ai.apiKey.slice(0, 4)}…${config.ai.apiKey.slice(-4)} (${config.ai.apiKey.length} ký tự)` : '(trống)';
+  const masked = maskApiKey(config.ai.apiKey);
   console.log('\n=== UniVerse – kiểm tra AI ===');
   console.log(`AI_PROVIDER        : ${config.ai.provider || '(trống)'}`);
   console.log(`API key            : ${masked}`);

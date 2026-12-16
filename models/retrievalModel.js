@@ -12,7 +12,7 @@ import { Prisma } from '@prisma/client';
 import prisma from '../config/database.js';
 import config from '../config/index.js';
 import { AiModel } from './aiModel.js';
-import { fold } from '../utils/importers/sheetGrid.js';
+import { fold, clean } from '../utils/importers/sheetGrid.js';
 
 const MAX_CANDIDATES = 4000;
 const STOPWORDS = new Set(
@@ -33,11 +33,29 @@ async function accessibleDocumentFileIds(userId, fileIds) {
   return files.map((f) => f.id);
 }
 
-function tokenize(text) {
-  return fold(text)
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter((t) => t.length > 1 && !STOPWORDS.has(t));
+/** Các từ của văn bản: exact = chữ thường giữ dấu, folded = đã bỏ dấu. Bỏ từ quá ngắn và từ phổ biến. */
+function words(text) {
+  const result = [];
+  for (const exact of clean(text).toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+    const folded = fold(exact);
+    if (folded.length > 1 && !STOPWORDS.has(folded)) result.push({ exact, folded });
+  }
+  return result;
+}
+
+/**
+ * Từ khóa của câu hỏi. Tiếng Việt bỏ dấu dễ khớp nhầm ("thực" thành "thức"), nên:
+ *  - từ người dùng gõ CÓ dấu => so khớp đúng dấu (hoặc với từ không dấu trong tài liệu);
+ *  - từ gõ KHÔNG dấu => so khớp sau khi bỏ dấu như trước.
+ */
+function queryWords(query) {
+  const unique = new Map();
+  for (const w of words(query)) {
+    const accented = w.exact !== w.folded;
+    const text = accented ? w.exact : w.folded;
+    unique.set(text, { text, folded: w.folded, accented });
+  }
+  return [...unique.values()];
 }
 
 function cosine(a, b) {
@@ -53,22 +71,90 @@ function cosine(a, b) {
   return na && nb ? dot / (Math.sqrt(na) * Math.sqrt(nb)) : 0;
 }
 
-function keywordScore(queryTokens, content) {
-  const tokens = tokenize(content);
-  if (!tokens.length) return 0;
-  const freq = new Map();
-  for (const t of tokens) freq.set(t, (freq.get(t) || 0) + 1);
+/** @param {ReturnType<typeof queryWords>} queryTerms */
+function keywordScore(queryTerms, content) {
+  const contentWords = words(content);
+  if (!contentWords.length || !queryTerms.length) return 0;
+  const exactFreq = new Map(); // theo chữ giữ dấu
+  const foldedFreq = new Map(); // theo chữ đã bỏ dấu
+  for (const w of contentWords) {
+    exactFreq.set(w.exact, (exactFreq.get(w.exact) || 0) + 1);
+    foldedFreq.set(w.folded, (foldedFreq.get(w.folded) || 0) + 1);
+  }
   let score = 0;
   let matched = 0;
-  for (const q of new Set(queryTokens)) {
-    const f = freq.get(q) || 0;
+  for (const term of queryTerms) {
+    // Từ có dấu: khớp đúng dấu, hoặc khớp từ tài liệu viết không dấu (exact của từ đó chính là bản bỏ dấu)
+    const f = term.accented ? (exactFreq.get(term.text) || 0) + (exactFreq.get(term.folded) || 0) : foldedFreq.get(term.folded) || 0;
     if (f) {
       matched++;
-      score += (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * (tokens.length / 180)));
+      score += (f * 2.2) / (f + 1.2 * (0.25 + 0.75 * (contentWords.length / 180)));
     }
   }
   // thưởng khi khớp nhiều từ khác nhau của câu hỏi
-  return matched ? score * (matched / new Set(queryTokens).size) : 0;
+  return matched ? score * (matched / queryTerms.length) : 0;
+}
+
+const CHUNK_SELECT = {
+  id: true,
+  chunkIndex: true,
+  content: true,
+  pageNumber: true,
+  document: { select: { fileId: true, embeddingModel: true, file: { select: { originalName: true } } } },
+};
+
+/**
+ * Chấm điểm từng đoạn, bỏ đoạn có điểm <= minScore (nếu có), rồi lấy `limit` đoạn điểm cao nhất.
+ * Trả về đoạn đã định dạng (shape) kèm điểm.
+ */
+function topChunks(candidates, scoreOf, limit, minScore = null) {
+  const scored = [];
+  for (const c of candidates) {
+    const score = scoreOf(c);
+    if (minScore !== null && score <= minScore) continue;
+    scored.push({ c, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+
+  const result = [];
+  for (const { c, score } of scored.slice(0, limit)) result.push(shape(c, score));
+  return result;
+}
+
+/** Có ít nhất một tài liệu được phép đọc đã tạo embedding bằng đúng model hiện tại không. */
+async function hasEmbeddedDocuments(allowed) {
+  const embeddedDocs = await prisma.document.count({
+    where: { fileId: { in: allowed }, embeddingModel: config.ai.embeddingModel || '__none__', embeddedCount: { gt: 0 } },
+  });
+  return embeddedDocs > 0;
+}
+
+/** Tìm theo nghĩa: so vector câu hỏi với vector đã lưu của từng đoạn (cosine). */
+async function semanticSearch(userId, query, allowed, limit) {
+  const { vectors } = await AiModel.embed(userId, 'rag.query', [query], { countQuota: false });
+  const queryVector = vectors[0];
+  const candidates = await prisma.documentChunk.findMany({
+    where: { document: { fileId: { in: allowed }, embeddingModel: config.ai.embeddingModel }, NOT: { embedding: { equals: Prisma.DbNull } } },
+    select: { ...CHUNK_SELECT, embedding: true },
+    take: MAX_CANDIDATES,
+  });
+  const scoreOf = (c) => cosine(queryVector, Array.isArray(c.embedding) ? c.embedding : []);
+  return topChunks(candidates, scoreOf, limit);
+}
+
+/** Tìm theo từ khóa: lọc sơ bộ bằng SQL LIKE, rồi chấm điểm keywordScore trong Node. */
+async function keywordSearch(query, allowed, limit) {
+  const queryTerms = queryWords(query);
+  if (!queryTerms.length) return [];
+
+  // Tối đa 8 từ (dài hơn 2 ký tự, không lặp) dùng để lọc sơ bộ trong database
+  const words = query.split(/\s+/).filter((w) => w.length > 2);
+  const terms = [...new Set(words)].slice(0, 8);
+  const where = { document: { fileId: { in: allowed } } };
+  if (terms.length) where.OR = terms.map((t) => ({ content: { contains: t } }));
+
+  const candidates = await prisma.documentChunk.findMany({ where, select: CHUNK_SELECT, take: MAX_CANDIDATES });
+  return topChunks(candidates, (c) => keywordScore(queryTerms, c.content), limit, 0);
 }
 
 /**
@@ -78,51 +164,11 @@ async function retrieve(userId, query, { fileIds, limit = 6 } = {}) {
   const allowed = await accessibleDocumentFileIds(userId, fileIds);
   if (!allowed.length) return { method: 'none', chunks: [] };
 
-  const select = {
-    id: true,
-    chunkIndex: true,
-    content: true,
-    pageNumber: true,
-    document: { select: { fileId: true, embeddingModel: true, file: { select: { originalName: true } } } },
-  };
-
-  // ---- Semantic retrieval (nếu khả dụng) ----
-  const embeddedDocs = await prisma.document.count({
-    where: { fileId: { in: allowed }, embeddingModel: config.ai.embeddingModel || '__none__', embeddedCount: { gt: 0 } },
-  });
-  if (AiModel.embeddingsAvailable() && embeddedDocs > 0) {
-    const { vectors } = await AiModel.embed(userId, 'rag.query', [query], { countQuota: false });
-    const qv = vectors[0];
-    const candidates = await prisma.documentChunk.findMany({
-      where: { document: { fileId: { in: allowed }, embeddingModel: config.ai.embeddingModel }, NOT: { embedding: { equals: Prisma.DbNull } } },
-      select: { ...select, embedding: true },
-      take: MAX_CANDIDATES,
-    });
-    const scored = candidates
-      .map((c) => ({ c, score: cosine(qv, Array.isArray(c.embedding) ? c.embedding : []) }))
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
-    return { method: 'semantic', chunks: scored.map(({ c, score }) => shape(c, score)) };
+  // Ưu tiên tìm theo nghĩa khi AI hỗ trợ embedding VÀ đã có tài liệu được bật embedding
+  if (AiModel.embeddingsAvailable() && (await hasEmbeddedDocuments(allowed))) {
+    return { method: 'semantic', chunks: await semanticSearch(userId, query, allowed, limit) };
   }
-
-  // ---- Keyword retrieval ----
-  const qTokens = tokenize(query);
-  if (!qTokens.length) return { method: 'keyword', chunks: [] };
-  const terms = [...new Set(query.split(/\s+/).filter((w) => w.length > 2))].slice(0, 8);
-  const candidates = await prisma.documentChunk.findMany({
-    where: {
-      document: { fileId: { in: allowed } },
-      ...(terms.length ? { OR: terms.map((t) => ({ content: { contains: t } })) } : {}),
-    },
-    select,
-    take: MAX_CANDIDATES,
-  });
-  const scored = candidates
-    .map((c) => ({ c, score: keywordScore(qTokens, c.content) }))
-    .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
-  return { method: 'keyword', chunks: scored.map(({ c, score }) => shape(c, score)) };
+  return { method: 'keyword', chunks: await keywordSearch(query, allowed, limit) };
 }
 
 function shape(c, score) {
@@ -137,11 +183,28 @@ function shape(c, score) {
   };
 }
 
-/** Định dạng các đoạn trích thành ngữ cảnh gửi AI kèm số thứ tự nguồn [n]. */
-function formatContext(chunks) {
-  return chunks
-    .map((c, i) => `[${i + 1}] (${c.fileName}${c.pageNumber ? `, trang ${c.pageNumber}` : ''}, đoạn ${c.chunkIndex + 1})\n${c.content}`)
-    .join('\n\n---\n\n');
+/**
+ * Đoạn khớp nhất với một câu văn (vd. câu hỏi quiz + đáp án đúng), chấm bằng keywordScore.
+ * Điểm thấp hơn minScore => coi như không tìm thấy (trả null) thay vì đoán đại.
+ */
+function bestChunk(text, chunks, minScore) {
+  const terms = queryWords(text);
+  let best = null;
+  for (const chunk of chunks) {
+    const score = keywordScore(terms, chunk.content);
+    if (score >= minScore && (!best || score > best.score)) best = { chunk, score };
+  }
+  return best;
 }
 
-export const RetrievalModel = { retrieve, formatContext, accessibleDocumentFileIds, keywordScore, tokenize, cosine };
+/** Định dạng các đoạn trích thành ngữ cảnh gửi AI kèm số thứ tự nguồn [n]. */
+function formatContext(chunks) {
+  const parts = [];
+  for (const [i, c] of chunks.entries()) {
+    const page = c.pageNumber ? `, trang ${c.pageNumber}` : '';
+    parts.push(`[${i + 1}] (${c.fileName}${page}, đoạn ${c.chunkIndex + 1})\n${c.content}`);
+  }
+  return parts.join('\n\n---\n\n');
+}
+
+export const RetrievalModel = { retrieve, formatContext, accessibleDocumentFileIds, keywordScore, queryWords, bestChunk, cosine };

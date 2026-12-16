@@ -29,7 +29,9 @@ function write(level, message, meta) {
   const time = new Date().toISOString();
   const safeMeta = meta === undefined ? undefined : redact(meta);
   const line = `${time} ${level.toUpperCase().padEnd(5)} ${message}${safeMeta ? ' ' + JSON.stringify(safeMeta) : ''}`;
-  (level === 'error' ? console.error : level === 'warn' ? console.warn : console.log)(line);
+  if (level === 'error') console.error(line);
+  else if (level === 'warn') console.warn(line);
+  else console.log(line);
   if (level === 'error' && logDir) {
     fs.appendFile(path.join(logDir, 'error.log'), line + '\n', () => {});
   }

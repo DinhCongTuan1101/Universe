@@ -89,7 +89,9 @@ async function setFavorite(userId, entityType, entityId, value) {
 }
 
 async function listFavorites(userId, entityType) {
-  const rows = await prisma.favorite.findMany({ where: { userId, ...(entityType ? { entityType } : {}) }, orderBy: { createdAt: 'desc' }, take: 200 });
+  const where = { userId };
+  if (entityType) where.entityType = entityType;
+  const rows = await prisma.favorite.findMany({ where, orderBy: { createdAt: 'desc' }, take: 200 });
   const out = [];
   for (const r of rows) {
     const e = await resolveEntity(userId, r.entityType, r.entityId);

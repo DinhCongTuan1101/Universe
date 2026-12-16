@@ -3,8 +3,9 @@ import { api } from '../core/api.js';
 import { query, setQuery } from '../core/router.js';
 import { store, pref, setPref } from '../core/store.js';
 import { toast, showError, modal, confirmDialog, drawer, menu, emptyState, errorState, skeleton, select, field, withLoading } from '../core/ui.js';
-import { PRIORITY, STATUS, dueLabel, toLocalInput, fromLocalInput, fmtDateTime, isoDate, startOfWeek, addDays, DAY_SHORT, fmtDate, periodLabel } from '../core/format.js';
+import { PRIORITY, STATUS, dueLabel, toLocalInput, fromLocalInput, fmtDateTime, fmtTime, isoDate, startOfWeek, addDays, DAY_SHORT, fmtDate, periodLabel } from '../core/format.js';
 import { renderMarkdown } from '../core/markdown.js';
+import { openWorkSessionDialog } from './task-schedule.js';
 
 export function mount(container) {
   const q = query();
@@ -108,12 +109,24 @@ export function mount(container) {
     }
   }
 
+  /** Phiên ôn đã xếp giờ (startAt → dueAt): "Ngày mai 19:00–20:00", "Đang diễn ra – đến 20:00" */
+  function sessionLabel(t) {
+    const now = new Date();
+    const start = new Date(t.startAt);
+    const end = new Date(t.dueAt);
+    if (end < now) return dueLabel(t.dueAt);
+    if (start <= now) return { text: `Đang diễn ra – đến ${fmtTime(end)}`, tone: 'warning' };
+    const label = dueLabel(t.startAt);
+    return { text: `${label.text}–${fmtTime(end)}`, tone: label.tone };
+  }
+
   function taskMeta(t) {
-    const due = dueLabel(t.dueAt);
+    const due = t.startAt && t.dueAt ? sessionLabel(t) : dueLabel(t.dueAt);
     return h(
       'div',
       { class: 'row wrap', style: { gap: '4px' } },
       t.dueAt ? h('span', { class: `badge ${t.status === 'DONE' ? '' : due.tone}` }, icon('clock'), due.text) : null,
+      t.reviewTopic ? h('span', { class: 'badge violet', title: t.quizSet ? `Bộ câu hỏi: ${t.quizSet.title}` : undefined }, icon('quiz'), `Ôn: ${t.reviewTopic}`) : null,
       h('span', { class: `badge ${PRIORITY[t.priority].tone}` }, PRIORITY[t.priority].label),
       t.subject ? h('span', { class: 'badge', style: { background: `${t.subject.color}1f`, color: t.subject.color } }, t.subject.name) : null,
       t.group ? h('span', { class: 'badge violet' }, icon('users'), t.group.name) : null,
@@ -279,8 +292,8 @@ export function mount(container) {
   }
 
   // ---------------------------------------------------------------- Detail
-  async function openTask(t0) {
-    setQuery({ open: t0.id });
+  async function openTask(t0, { schedule = false } = {}) {
+    setQuery({ open: t0.id, schedule: null });
     let t;
     try {
       t = await api.get(`/tasks/${t0.id}`);
@@ -311,7 +324,9 @@ export function mount(container) {
                     }
                   },
                 }),
-                h('span', { class: 'task-title small grow' }, s.title)
+                h('span', { class: 'task-title small grow' }, s.title),
+                // Phiên làm đã xếp giờ: hiện giờ bắt đầu–kết thúc
+                s.startAt && s.dueAt ? h('span', { class: `badge ${s.status === 'DONE' ? '' : sessionLabel(s).tone}` }, icon('clock'), sessionLabel(s).text) : null
               )
             )
           : [h('p', { class: 'small muted' }, 'Chưa có bước nhỏ.')])
@@ -324,11 +339,23 @@ export function mount(container) {
       body: [
         h('div', { class: 'row wrap mb-16' }, h('span', { class: `badge ${STATUS[t.status].tone}` }, STATUS[t.status].label), taskMeta(t)),
         t.description ? h('div', { class: 'card card-pad mb-16' }, renderMarkdown(t.description)) : h('p', { class: 'muted small mb-16' }, 'Không có mô tả.'),
+        reviewLink(t),
         t.classMeeting ? h('a', { class: 'list-item card mb-16', href: `/schedule?date=${t.classMeeting.date}&meeting=${t.classMeeting.id}` }, icon('calendar'), h('div', { class: 'grow' }, h('div', { class: 'small bold' }, t.classMeeting.subject.name), h('div', { class: 'tiny muted' }, `${fmtDate(t.classMeeting.date)} · ${periodLabel(t.classMeeting.startPeriod, t.classMeeting.endPeriod)}${t.classMeeting.room ? ` · ${t.classMeeting.room}` : ''}`))) : null,
         group ? h('div', { class: 'alert info mb-16' }, icon('users'), h('div', { class: 'small' }, `Nhiệm vụ của nhóm "${t.group.name}". `, h('a', { href: `/groups/${t.group.id}?tab=tasks` }, 'Mở nhóm'))) : null,
         !group ? h('div', { class: 'section-title' }, 'Các bước nhỏ') : null,
         !group ? subBox : null,
-        !group && store.get().aiConfigured ? btn('AI chia nhỏ công việc', { icon: 'sparkles', size: 'sm', variant: 'soft', onClick: (e) => withLoading(e.currentTarget, () => breakdown(t, aiOut, renderSubs)) }) : null,
+        !group
+          ? h(
+              'div',
+              { class: 'row wrap' },
+              // Công việc còn mở, chưa phải một phiên đã xếp giờ => chia thành các phiên làm trước hạn chót
+              t.status !== 'DONE' && !t.startAt ? btn('Xếp lịch làm', { icon: 'calendar', size: 'sm', variant: 'soft', onClick: () => openWorkSessionDialog(t, { onSaved: () => (d.close(), load(), openTask(t)) }) }) : null,
+              // Phiên đã xếp giờ: xem trên UniSchedule hoặc bỏ lịch (giữ giờ kết thúc làm hạn chót)
+              t.startAt && t.dueAt ? h('a', { class: 'btn sm soft', href: `/schedule?view=week&date=${isoDate(new Date(t.startAt))}`, onclick: () => d.close() }, icon('calendar'), 'Xem trên UniSchedule') : null,
+              t.startAt ? btn('Bỏ lịch phiên', { icon: 'x', size: 'sm', onClick: (e) => unschedule(e, t, d) }) : null,
+              store.get().aiConfigured ? btn('AI chia nhỏ công việc', { icon: 'sparkles', size: 'sm', variant: 'soft', onClick: (e) => withLoading(e.currentTarget, () => breakdown(t, aiOut, renderSubs)) }) : null
+            )
+          : null,
         aiOut,
         h('div', { class: 'tiny muted mt-16' }, `Tạo lúc ${fmtDateTime(t.createdAt)}${t.completedAt ? ` · Hoàn thành ${fmtDateTime(t.completedAt)}` : ''}`),
       ],
@@ -341,6 +368,36 @@ export function mount(container) {
         !group ? btn('Sửa', { icon: 'edit', size: 'sm', onClick: () => (d.close(), editor(t)) }) : null,
       ],
     });
+    if (schedule && !group && t.status !== 'DONE' && !t.startAt) openWorkSessionDialog(t, { onSaved: () => (d.close(), load(), openTask(t)) });
+  }
+
+  /** Bỏ lịch phiên: xóa giờ bắt đầu, giờ kết thúc cũ trở thành hạn chót; phiên biến khỏi UniSchedule */
+  async function unschedule(e, t, d) {
+    const ok = await confirmDialog({ title: 'Bỏ lịch phiên này?', message: `"${t.title}" sẽ không còn hiện trên UniSchedule. Giờ kết thúc ${fmtDateTime(t.dueAt)} được giữ làm hạn chót.`, confirmText: 'Bỏ lịch' });
+    if (!ok) return;
+    await withLoading(e.currentTarget, async () => {
+      try {
+        await api.patch(`/tasks/${t.id}`, { startAt: null });
+        toast('Đã bỏ lịch phiên');
+        d.close();
+        load();
+        openTask(t);
+      } catch (err) {
+        showError(err);
+      }
+    });
+  }
+
+  /** Task ôn tạo từ UniQuiz: đường dẫn luyện tập lại đúng chủ đề để đo tiến bộ */
+  function reviewLink(t) {
+    if (!t.reviewTopic) return null;
+    if (!t.quizSet || t.quizSet.deletedAt) return h('p', { class: 'small muted mb-16' }, 'Bộ câu hỏi gốc của task ôn này đã bị xóa.');
+    return h(
+      'a',
+      { class: 'list-item card mb-16', href: `/quiz/${t.quizSet.id}?practice=${encodeURIComponent(t.reviewTopic)}` },
+      icon('quiz'),
+      h('div', { class: 'grow' }, h('div', { class: 'small bold' }, `Luyện tập lại chủ đề "${t.reviewTopic}"`), h('div', { class: 'tiny muted' }, `Bộ câu hỏi "${t.quizSet.title}" – làm lại để xem đã tiến bộ chưa`))
+    );
   }
 
   async function breakdown(t, out, rerender) {
@@ -390,6 +447,8 @@ export function mount(container) {
       description: h('textarea', { class: 'textarea', rows: 4, value: v.description || '', placeholder: 'Mô tả chi tiết (hỗ trợ Markdown)' }),
       priority: select(Object.entries(PRIORITY).map(([k, p]) => ({ value: k, label: p.label })), v.priority),
       status: select(Object.entries(STATUS).map(([k, s]) => ({ value: k, label: s.label })), v.status),
+      // Chỉ task đã là phiên xếp giờ mới có ô giờ bắt đầu (đổi giờ phiên); xóa trống => bỏ lịch phiên
+      startAt: v.startAt ? h('input', { class: 'input', type: 'datetime-local', value: toLocalInput(v.startAt) }) : null,
       dueAt: h('input', { class: 'input', type: 'datetime-local', value: toLocalInput(v.dueAt) }),
       remindAt: h('input', { class: 'input', type: 'datetime-local', value: toLocalInput(v.remindAt) }),
       subjectId: select([{ value: '', label: '— Không gắn môn —' }, ...state.subjects.map((s) => ({ value: s.id, label: s.name }))], v.subjectId || v.subject?.id || ''),
@@ -422,7 +481,19 @@ export function mount(container) {
     modal({
       title: t ? 'Sửa công việc' : 'Công việc mới',
       size: 'wide',
-      body: h('div', { class: 'form-grid' }, field('Tiêu đề *', f.title, { className: 'span-2' }), field('Mô tả', f.description, { className: 'span-2' }), field('Hạn chót', f.dueAt), field('Nhắc nhở', f.remindAt, { hint: remindQuick }), field('Ưu tiên', f.priority), field('Trạng thái', f.status), field('Môn học', f.subjectId), field('Liên kết buổi học (UniSchedule)', f.classMeetingId)),
+      body: h(
+        'div',
+        { class: 'form-grid' },
+        field('Tiêu đề *', f.title, { className: 'span-2' }),
+        field('Mô tả', f.description, { className: 'span-2' }),
+        f.startAt ? field('Bắt đầu phiên', f.startAt, { hint: 'Phiên phải kết thúc trong cùng ngày, dài tối đa 4 giờ. Xóa trống = bỏ lịch phiên (giữ hạn chót).' }) : null,
+        field(v.startAt ? 'Kết thúc phiên' : 'Hạn chót', f.dueAt, { hint: v.startAt ? 'Xóa giờ kết thúc hoặc đặt trước giờ bắt đầu thì task không còn là phiên đã xếp giờ.' : undefined }),
+        field('Nhắc nhở', f.remindAt, { hint: remindQuick }),
+        field('Ưu tiên', f.priority),
+        field('Trạng thái', f.status),
+        field('Môn học', f.subjectId),
+        field('Liên kết buổi học (UniSchedule)', f.classMeetingId)
+      ),
       footer: (close) => [
         btn('Hủy', { onClick: () => close() }),
         btn(t ? 'Lưu' : 'Tạo công việc', {
@@ -438,6 +509,7 @@ export function mount(container) {
               subjectId: f.subjectId.value || null,
               classMeetingId: f.classMeetingId.value || null,
             };
+            if (f.startAt) body.startAt = fromLocalInput(f.startAt.value);
             if (!body.title) return toast.error('Nhập tiêu đề công việc');
             if (body.remindAt && new Date(body.remindAt) < new Date()) return toast.error('Thời điểm nhắc phải ở tương lai');
             await withLoading(e.currentTarget, async () => {
@@ -514,6 +586,7 @@ export function mount(container) {
   loadMeta();
   load().then(() => {
     if (q.new) editor();
-    if (q.open) openTask({ id: Number(q.open) });
+    // Từ Dashboard "Xếp lịch làm": /tasks?open=ID&schedule=1 => mở công việc rồi mở luôn hộp thoại xếp lịch
+    if (q.open) openTask({ id: Number(q.open) }, { schedule: q.schedule === '1' });
   });
 }

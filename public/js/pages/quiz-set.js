@@ -1,9 +1,10 @@
 import { h, icon, btn } from '../core/dom.js';
 import { api } from '../core/api.js';
-import { navigate, query, addLeaveGuard } from '../core/router.js';
+import { navigate, query, setQuery, addLeaveGuard } from '../core/router.js';
 import { toast, showError, modal, confirmDialog, emptyState, errorState, loading, select, field, withLoading } from '../core/ui.js';
 import { fmtDateTime } from '../core/format.js';
 import { TYPE_LABELS, DIFF_LABELS, trendChart } from './quiz.js';
+import { topicKey } from './study-review.js';
 
 const MODE_LABELS = { QUICK: 'Quick Quiz', PRACTICE: 'Luyện tập', MOCK: 'Thi thử' };
 
@@ -29,7 +30,9 @@ export function mount(container, { params }) {
   let editMode = Boolean(q.edit);
   let draft = [];
   let dirty = false;
+  let practiceHandled = false;
   container.append(loading());
+  const topicsOf = (s) => [...new Set(s.questions.map((x) => x.topic).filter(Boolean))];
 
   async function load() {
     try {
@@ -37,13 +40,25 @@ export function mount(container, { params }) {
       set = s;
       draft = JSON.parse(JSON.stringify(s.questions));
       render(history);
+      if (q.practice && !practiceHandled) openPractice(q.practice);
     } catch (e) {
       container.replaceChildren(errorState(e, load));
     }
   }
 
+  /** Đường dẫn "Luyện tập lại" từ task ôn / Dashboard: /quiz/ID?practice=Chủ đề */
+  function openPractice(wanted) {
+    practiceHandled = true;
+    setQuery({ practice: null });
+    if (!set.questions.length) return;
+    const topics = topicsOf(set);
+    const match = topics.find((t) => topicKey(t) === topicKey(wanted));
+    if (!match) toast.warning(`Bộ câu hỏi không còn câu nào thuộc chủ đề "${wanted}" – hãy chọn chủ đề khác.`);
+    startDialog(topics, { mode: 'PRACTICE', topic: match || '' });
+  }
+
   function render(history = []) {
-    const topics = [...new Set(set.questions.map((x) => x.topic).filter(Boolean))];
+    const topics = topicsOf(set);
     container.replaceChildren(
       h('div', { class: 'breadcrumb' }, h('a', { href: '/quiz' }, 'UniQuiz'), h('span', { class: 'sep' }, '/'), h('span', {}, set.title)),
       h(
@@ -55,6 +70,7 @@ export function mount(container, { params }) {
           { class: 'actions' },
           editMode ? null : btn('Chỉnh sửa câu hỏi', { icon: 'edit', onClick: () => ((editMode = true), render(history)) }),
           editMode ? null : btn('Flashcards', { icon: 'layers', onClick: () => navigate(`/quiz/${id}/flashcards`), disabled: !set.questions.length }),
+          editMode ? null : btn('Chia sẻ lên UniShare', { icon: 'share', title: 'Người khác làm được bài; đáp án chỉ hiện sau khi nộp. Tài liệu nguồn không tự động được chia sẻ.', onClick: () => navigate(`/share/new?quizSetId=${id}`), disabled: !set.questions.length }),
           editMode ? null : btn('Bắt đầu làm bài', { icon: 'play', variant: 'primary', onClick: () => startDialog(topics), disabled: !set.questions.length }),
           btn('', {
             icon: 'trash',
@@ -78,6 +94,7 @@ export function mount(container, { params }) {
 
   function renderOverview(history) {
     const submitted = history.filter((a) => a.status === 'SUBMITTED');
+    const untagged = set.questions.filter((x) => !String(x.topic || '').trim()).length;
     return h(
       'div',
       { class: 'grid', style: { gridTemplateColumns: 'minmax(0,1.6fr) minmax(0,1fr)' }, id: 'quiz-overview' },
@@ -91,6 +108,10 @@ export function mount(container, { params }) {
       h(
         'div',
         { class: 'col gap-12' },
+        // Câu thiếu chủ đề không được tính khi thống kê chủ đề cần ôn => nhắc gắn chủ đề
+        untagged
+          ? h('div', { class: 'alert warning' }, icon('alert'), h('div', { class: 'small' }, `${untagged}/${set.questions.length} câu chưa gắn chủ đề – không được tính khi thống kê chủ đề cần ôn. `, btn('Gắn chủ đề', { size: 'xs', variant: 'ghost', icon: 'edit', onClick: () => ((editMode = true), render(history)) })))
+          : null,
         h(
           'div',
           { class: 'card card-pad' },
@@ -247,18 +268,18 @@ export function mount(container, { params }) {
   }
 
   // ---------------------------------------------------------------- Start
-  function startDialog(topics) {
+  function startDialog(topics, preset = {}) {
     const mode = select(
       [
         { value: 'QUICK', label: 'Quick Quiz – ngẫu nhiên vài câu, chấm khi nộp' },
         { value: 'PRACTICE', label: 'Luyện tập – xem đáp án ngay sau mỗi câu' },
         { value: 'MOCK', label: 'Thi thử – có giới hạn thời gian' },
       ],
-      'QUICK'
+      preset.mode || 'QUICK'
     );
     const count = h('input', { class: 'input', type: 'number', min: 1, max: set.questions.length, value: Math.min(10, set.questions.length) });
     const minutes = h('input', { class: 'input', type: 'number', min: 1, max: 300, value: Math.max(5, Math.round(set.questions.length * 1.5)) });
-    const topic = select([{ value: '', label: 'Tất cả chủ đề' }, ...topics.map((t) => ({ value: t, label: t }))], '');
+    const topic = select([{ value: '', label: 'Tất cả chủ đề' }, ...topics.map((t) => ({ value: t, label: t }))], preset.topic || '');
     const diff = select([{ value: '', label: 'Mọi độ khó' }, ...Object.entries(DIFF_LABELS).map(([v, l]) => ({ value: v, label: l }))], '');
     const shuffle = h('input', { type: 'checkbox', checked: true });
     const timeField = field('Thời gian (phút)', minutes);

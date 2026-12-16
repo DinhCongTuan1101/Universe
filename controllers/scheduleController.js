@@ -51,16 +51,25 @@ export const getSubjectById = async (req, res) => {
   res.status(200).json({ success: true, message: 'Thành công', data: subject });
 };
 
+// POST /api/v1/schedules/subjects/check-conflicts – kiểm tra trùng lịch, KHÔNG lưu gì
+export const checkSubjectConflicts = async (req, res) => {
+  const result = await ScheduleModel.checkSubjectConflicts(req.user.id, req.body);
+  res.status(200).json({ success: true, message: result.hasConflict ? 'Lịch học bị trùng' : 'Không trùng lịch', data: result });
+};
+
 // POST /api/v1/schedules/subjects
+// Trùng lịch mà chưa xác nhận => Model ném 409 (SCHEDULE_CONFLICT / SCHEDULE_CHANGED), không lưu gì.
 export const createSubject = async (req, res) => {
   const subject = await ScheduleModel.createSubject(req.user.id, req.body);
-  res.status(201).json({ success: true, message: 'Đã thêm môn học', data: subject });
+  const message = subject.replacedSubjects.length ? `Đã xóa ${subject.replacedSubjects.length} môn cũ và thêm môn mới` : 'Đã thêm môn học';
+  res.status(201).json({ success: true, message, data: subject });
 };
 
 // PATCH /api/v1/schedules/subjects/:id
 export const updateSubject = async (req, res) => {
   const subject = await ScheduleModel.updateSubject(req.user.id, req.params.id, req.body);
-  res.status(200).json({ success: true, message: 'Đã cập nhật môn học', data: subject });
+  const message = subject.replacedSubjects.length ? `Đã xóa ${subject.replacedSubjects.length} môn cũ và cập nhật môn học` : 'Đã cập nhật môn học';
+  res.status(200).json({ success: true, message, data: subject });
 };
 
 // DELETE /api/v1/schedules/subjects/:id
@@ -77,6 +86,12 @@ export const getMeetings = async (req, res) => {
   res.status(200).json({ success: true, message: 'Thành công', data: meetings });
 };
 
+// GET /api/v1/schedules/task-sessions – phiên task đã xếp giờ trong khoảng ngày (vẽ cạnh buổi học)
+export const getTaskSessions = async (req, res) => {
+  const sessions = await ScheduleModel.listTaskSessions(req.user.id, req.query);
+  res.status(200).json({ success: true, message: 'Thành công', data: sessions });
+};
+
 // GET /api/v1/schedules/meetings/:id
 export const getMeetingById = async (req, res) => {
   const meeting = await ScheduleModel.getMeeting(req.user.id, req.params.id);
@@ -87,6 +102,14 @@ export const getMeetingById = async (req, res) => {
 export const updateMeeting = async (req, res) => {
   const meeting = await ScheduleModel.updateMeeting(req.user.id, req.params.id, req.body);
   res.status(200).json({ success: true, message: 'Đã cập nhật buổi học', data: meeting });
+};
+
+// DELETE /api/v1/schedules/meetings/:id – xóa đúng một buổi học (không xóa lịch lặp hay môn học)
+export const deleteMeeting = async (req, res) => {
+  const result = await ScheduleModel.deleteMeeting(req.user.id, req.params.id);
+  let message = 'Đã xóa buổi học';
+  if (result.keptTaskCount) message = `Đã xóa buổi học. ${result.keptTaskCount} công việc của buổi vẫn được giữ trong UniTask`;
+  res.status(200).json({ success: true, message, data: result });
 };
 
 // GET /api/v1/schedules/conflicts – các buổi học bị trùng giờ
@@ -129,6 +152,12 @@ export const previewImport = async (req, res) => {
 export const revalidateImport = async (req, res) => {
   const preview = await ScheduleModel.revalidateImport(req.user.id, req.params.id, req.body.subjects);
   res.status(200).json({ success: true, message: 'Thành công', data: preview });
+};
+
+// POST /api/v1/schedules/import/:id/check-conflicts – kiểm tra trùng với lịch đã có, KHÔNG lưu gì
+export const checkImportConflicts = async (req, res) => {
+  const result = await ScheduleModel.checkImportConflicts(req.user.id, req.params.id, req.body);
+  res.status(200).json({ success: true, message: result.hasConflict ? 'Lịch học bị trùng' : 'Không trùng lịch', data: result });
 };
 
 // POST /api/v1/schedules/import/:id/confirm – lưu chính thức

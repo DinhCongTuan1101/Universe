@@ -32,6 +32,7 @@ defineRoute('/quiz', page('quiz'), { title: 'UniQuiz', nav: 'quiz' });
 defineRoute('/quiz/:id', page('quiz-set'), { title: 'UniQuiz', nav: 'quiz' });
 defineRoute('/quiz/attempt/:id', page('quiz-play'), { title: 'Làm bài', nav: 'quiz' });
 defineRoute('/quiz/:id/flashcards', page('quiz-flashcards'), { title: 'Flashcards', nav: 'quiz' });
+defineRoute('/progress', page('progress'), { title: 'Tiến bộ học tập', nav: 'quiz' });
 defineRoute('/groups', page('groups'), { title: 'UniGroup', nav: 'groups' });
 defineRoute('/groups/:id', page('group-detail'), { title: 'UniGroup', nav: 'groups' });
 defineRoute('/share', page('share'), { title: 'UniShare', nav: 'share' });

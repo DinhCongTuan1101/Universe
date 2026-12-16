@@ -11,6 +11,15 @@ import { DocumentModel } from '../models/documentModel.js';
 let timer = null;
 let running = false;
 
+const VN = { timeZone: 'Asia/Ho_Chi_Minh' };
+const vnTime = (d) => d.toLocaleTimeString('vi-VN', { ...VN, hour: '2-digit', minute: '2-digit' });
+
+/** Nội dung nhắc: phiên ôn đã xếp giờ thì ghi giờ bắt đầu–kết thúc (dueAt là giờ KẾT THÚC phiên, không phải hạn chót) */
+function reminderBody(t) {
+  if (t.startAt && t.dueAt) return `Phiên ôn: ${vnTime(t.startAt)}–${vnTime(t.dueAt)} ngày ${t.startAt.toLocaleDateString('vi-VN', VN)}`;
+  return t.dueAt ? `Hạn chót: ${t.dueAt.toLocaleString('vi-VN', VN)}` : null;
+}
+
 export async function sendTaskReminders() {
   const now = new Date();
   const due = await TaskModel.getDueReminders(now);
@@ -19,7 +28,7 @@ export async function sendTaskReminders() {
     await NotificationModel.notify(target, {
       type: 'task.reminder',
       title: `Nhắc nhở: ${t.title}`,
-      body: t.dueAt ? `Hạn chót: ${t.dueAt.toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}` : null,
+      body: reminderBody(t),
       link: t.groupId ? `/groups/${t.groupId}?tab=tasks` : `/tasks?open=${t.id}`,
     });
     await TaskModel.markReminderSent(t.id, now);

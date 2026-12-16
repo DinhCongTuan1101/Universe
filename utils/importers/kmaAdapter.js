@@ -12,6 +12,8 @@ import { toGrid, key, fold } from './sheetGrid.js';
 import { parseTimeLocation } from './timeText.js';
 
 const ID = 'kma';
+// Chữ "buổi ..." trong ghi chú thời khóa biểu (đã bỏ dấu) => mã ca học
+const SHIFT_BY_WORD = { sang: 'MORNING', chieu: 'AFTERNOON', toi: 'EVENING' };
 const PREFERRED_SHEET = 'thoikhoabieusv';
 
 // Tiêu đề cột (đã fold) -> trường. Thứ tự quan trọng: mẫu dài/cụ thể hơn đứng trước.
@@ -144,7 +146,7 @@ function parseShiftNotes(rows, fromRow) {
       let hit = false;
       while ((m = re.exec(f))) {
         hit = true;
-        const shift = m[1] === 'sang' ? 'MORNING' : m[1] === 'chieu' ? 'AFTERNOON' : 'EVENING';
+        const shift = SHIFT_BY_WORD[m[1]];
         if (!shifts.some((s) => s.shift === shift)) shifts.push({ shift, fromPeriod: Number(m[2]), toPeriod: Number(m[3]) });
       }
       if (hit && !notes.includes(cell)) notes.push(cell);
@@ -304,4 +306,10 @@ function parse(workbook) {
   return result;
 }
 
-export const kmaAdapter = { id: ID, name: 'Thời khóa biểu sinh viên KMA (.xls/.xlsx)', detect, parse, _internals: { findHeader, parseMeta, matchColumn } };
+export const kmaAdapter = {
+  id: ID,
+  name: 'Thời khóa biểu sinh viên KMA (.xls/.xlsx)',
+  detect,
+  parse,
+  _internals: { findHeader, parseMeta, matchColumn },
+};

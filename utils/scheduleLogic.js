@@ -137,3 +137,78 @@ function describe(date, a, b, sameRoom) {
   const room = sameRoom ? ` (cùng phòng ${a.room || '—'})` : ` (phòng ${a.room || '—'} / ${b.room || '—'})`;
   return `${d}: "${a.subjectName}" tiết ${a.startPeriod}-${a.endPeriod} trùng với "${b.subjectName}" tiết ${b.startPeriod}-${b.endPeriod}${room}`;
 }
+
+// ---------------------------------------------------------------- Trùng lịch với môn đã có
+
+/**
+ * Hai buổi học chồng tiết khi khoảng [start, end] của chúng giao nhau.
+ * Ví dụ: tiết 1-3 và tiết 3-5 bị chồng ở tiết 3; tiết 1-3 và tiết 4-6 thì không.
+ */
+export function periodsOverlap(a, b) {
+  return a.startPeriod <= b.endPeriod && b.startPeriod <= a.endPeriod;
+}
+
+/** Sắp xếp các buổi trùng: ngày sớm trước; cùng ngày thì tiết bắt đầu sớm trước. Ngày dạng 'YYYY-MM-DD' so sánh chuỗi được. */
+function compareClashes(a, b) {
+  if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+  return a.newStartPeriod - b.newStartPeriod;
+}
+
+/**
+ * So các buổi học MỚI (chưa lưu) với các buổi học ĐÃ CÓ của người dùng.
+ *
+ * Quy tắc trùng: cùng một ngày học cụ thể (YYYY-MM-DD) VÀ khoảng tiết chồng lên nhau.
+ *  - Không so theo tên môn, thứ trong tuần hay chuỗi hiển thị: chỉ dùng ngày + tiết thật.
+ *  - Khác phòng VẪN là trùng, vì sinh viên không thể học hai nơi cùng lúc.
+ *  - Buổi đã bị đánh dấu "Nghỉ" (CANCELLED) không tính.
+ *
+ * @param {Array<{date, startPeriod, endPeriod, room, subjectName}>} newMeetings
+ * @param {Array<{id, subjectId, subjectName, subjectCode, date, startPeriod, endPeriod, room, status}>} existingMeetings
+ * @returns {Array<{subjectId, subjectName, subjectCode, clashes: Array}>} gom theo từng môn cũ, sắp theo id môn
+ */
+export function findSubjectConflicts(newMeetings, existingMeetings) {
+  // Bước 1: xếp các buổi đã có theo ngày để mỗi buổi mới chỉ phải so với buổi cùng ngày
+  const existingByDate = new Map();
+  for (const meeting of existingMeetings) {
+    if (meeting.status === 'CANCELLED') continue;
+    if (!existingByDate.has(meeting.date)) existingByDate.set(meeting.date, []);
+    existingByDate.get(meeting.date).push(meeting);
+  }
+
+  // Bước 2: với từng buổi mới, tìm các buổi cũ cùng ngày bị chồng tiết, gom theo môn cũ
+  const conflictBySubject = new Map();
+  for (const newMeeting of newMeetings) {
+    const sameDay = existingByDate.get(newMeeting.date) || [];
+    for (const oldMeeting of sameDay) {
+      if (!periodsOverlap(newMeeting, oldMeeting)) continue;
+
+      if (!conflictBySubject.has(oldMeeting.subjectId)) {
+        conflictBySubject.set(oldMeeting.subjectId, {
+          subjectId: oldMeeting.subjectId,
+          subjectName: oldMeeting.subjectName,
+          subjectCode: oldMeeting.subjectCode ?? null,
+          clashes: [],
+        });
+      }
+      conflictBySubject.get(oldMeeting.subjectId).clashes.push({
+        date: newMeeting.date,
+        newSubjectName: newMeeting.subjectName ?? null,
+        newStartPeriod: newMeeting.startPeriod,
+        newEndPeriod: newMeeting.endPeriod,
+        newRoom: newMeeting.room || null,
+        oldMeetingId: oldMeeting.id ?? null,
+        oldStartPeriod: oldMeeting.startPeriod,
+        oldEndPeriod: oldMeeting.endPeriod,
+        oldRoom: oldMeeting.room || null,
+      });
+    }
+  }
+
+  // Bước 3: trả về danh sách có thứ tự ổn định (dễ so sánh ở bước xác nhận và khi test)
+  const result = [...conflictBySubject.values()];
+  result.sort((a, b) => a.subjectId - b.subjectId);
+  for (const item of result) {
+    item.clashes.sort(compareClashes);
+  }
+  return result;
+}

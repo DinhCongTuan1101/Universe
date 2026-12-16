@@ -222,6 +222,78 @@ export function drawer({ title, body, footer, wide = false, onClose } = {}) {
   return { el, body: bodyEl, footer: footerEl, title: titleEl, close };
 }
 
+/**
+ * Trình xem toàn màn hình (gần toàn màn hình trên máy tính, toàn màn hình trên điện thoại):
+ *   - vùng chính (main) chiếm phần lớn diện tích, co giãn theo cửa sổ;
+ *   - panel phụ có tab (tabs: [{ id, label, icon, content }]) – trên màn hình nhỏ ẩn mặc định, mở bằng nút;
+ *   - nút Đóng rõ ràng, phím Escape (không đóng khi đang mở hộp thoại con), trả focus về chỗ cũ khi đóng.
+ * actions: các nút trên thanh tiêu đề. Trả về { el, close, setTab, setActions }.
+ */
+export function viewer({ title, subtitle, actions = [], main, tabs = [], activeTab, onClose } = {}) {
+  const prevFocus = document.activeElement;
+  const prevOverflow = document.body.style.overflow;
+  const close = () => {
+    el.remove();
+    document.removeEventListener('keydown', esc);
+    document.body.style.overflow = prevOverflow;
+    prevFocus?.focus?.();
+    onClose?.();
+  };
+  const esc = (e) => e.key === 'Escape' && !openModals.length && close();
+
+  const tabButtons = new Map();
+  const tabPanels = new Map();
+  const setTab = (id) => {
+    for (const [tabId, button] of tabButtons) {
+      const on = tabId === id;
+      button.classList.toggle('active', on);
+      button.setAttribute('aria-selected', String(on));
+      tabPanels.get(tabId).hidden = !on;
+    }
+  };
+  const tabBar = h('div', { class: 'fv-tabs', role: 'tablist' });
+  const panels = h('div', { class: 'fv-panels' });
+  for (const tab of tabs) {
+    const button = h('button', { class: 'fv-tab', type: 'button', role: 'tab', onclick: () => setTab(tab.id) }, tab.icon ? icon(tab.icon, { size: 14 }) : null, tab.label);
+    const panel = h('div', { class: 'fv-panel', role: 'tabpanel' });
+    panel.append(...[].concat(tab.content).filter(Boolean));
+    tabButtons.set(tab.id, button);
+    tabPanels.set(tab.id, panel);
+    tabBar.append(button);
+    panels.append(panel);
+  }
+  const side = tabs.length ? h('aside', { class: 'fv-side' }, tabBar, panels) : null;
+  // Màn hình nhỏ: panel phụ trượt lên che vùng tài liệu, bấm lại để quay về tài liệu
+  const sideToggle = side ? btn('Thông tin & AI', { icon: 'layout', size: 'sm', attrs: { 'aria-expanded': 'false' }, onClick: () => toggleSide() }) : null;
+  sideToggle?.classList.add('fv-side-toggle');
+  function toggleSide() {
+    const open = !el.classList.contains('side-open');
+    el.classList.toggle('side-open', open);
+    sideToggle.setAttribute('aria-expanded', String(open));
+  }
+
+  const actionBox = h('div', { class: 'fv-actions' });
+  const setActions = (list) => actionBox.replaceChildren(...[].concat(list).filter(Boolean));
+  setActions(actions);
+  const closeBtn = btn('Đóng', { icon: 'x', size: 'sm', title: 'Đóng (Esc)', onClick: close });
+  closeBtn.classList.add('fv-close');
+
+  const mainEl = h('section', { class: 'fv-main' });
+  mainEl.append(...[].concat(main).filter(Boolean));
+  const el = h(
+    'div',
+    { class: 'file-viewer', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+    h('header', { class: 'fv-header' }, h('div', { class: 'fv-title' }, h('h2', { class: 'truncate', title }, title || ''), subtitle ? h('div', { class: 'fv-subtitle' }, subtitle) : null), actionBox, sideToggle, closeBtn),
+    h('div', { class: 'fv-body' }, mainEl, side)
+  );
+  document.body.append(el);
+  document.body.style.overflow = 'hidden';
+  document.addEventListener('keydown', esc);
+  if (tabs.length) setTab(activeTab || tabs[0].id);
+  closeBtn.focus();
+  return { el, main: mainEl, close, setTab, setActions };
+}
+
 // ------------------------------------------------------------------ States
 export function skeleton(lines = 4, { height = 14, avatar = false } = {}) {
   return h(

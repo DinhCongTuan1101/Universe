@@ -13,6 +13,7 @@ import { RetrievalModel } from './retrievalModel.js';
 import config from '../config/index.js';
 import { detectFileType, extOf, decodeOriginalName } from '../utils/fileType.js';
 import { notFound, badRequest, conflict, forbidden } from '../utils/errors.js';
+import { cleanCitations, pickSources } from '../utils/citations.js';
 
 const ALLOWED_EXT = ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'txt', 'md', 'csv', 'png', 'jpg', 'gif', 'webp', 'zip'];
 const INLINE_EXT = new Set(['pdf', 'png', 'jpg', 'gif', 'webp', 'txt', 'md', 'csv']);
@@ -100,9 +101,16 @@ async function breadcrumb(userId, folderId) {
   return trail;
 }
 
+/** Cách sắp xếp file: theo ngày sửa, dung lượng hoặc tên (mặc định). */
+function fileOrder(sort) {
+  if (sort === 'date') return { updatedAt: 'desc' };
+  if (sort === 'size') return { size: 'desc' };
+  return { originalName: 'asc' };
+}
+
 async function getAll(userId, q) {
   const { view = 'my', folderId = null, subjectId, tagId, search, sort = 'name', type } = q;
-  const orderBy = sort === 'date' ? { updatedAt: 'desc' } : sort === 'size' ? { size: 'desc' } : { originalName: 'asc' };
+  const orderBy = fileOrder(sort);
   const typeFilter = type ? fileTypeFilter(type) : {};
 
   if (view === 'shared') {
@@ -112,26 +120,41 @@ async function getAll(userId, q) {
       orderBy: { createdAt: 'desc' },
       take: 200,
     });
-    return { view, folders: [], files: rows.map((r) => ({ ...shapeFile(r.file), sharedIn: r.group, sharedAt: r.createdAt })), breadcrumb: [] };
+    const files = rows.map((row) => ({ ...shapeFile(row.file), sharedIn: row.group, sharedAt: row.createdAt }));
+    return { view, folders: [], files, breadcrumb: [] };
   }
 
   if (view === 'favorites') {
     const favs = await prisma.favorite.findMany({ where: { userId, entityType: { in: ['FILE', 'FOLDER'] } } });
-    const fileIds = favs.filter((f) => f.entityType === 'FILE').map((f) => f.entityId);
-    const folderIds = favs.filter((f) => f.entityType === 'FOLDER').map((f) => f.entityId);
+    const fileIds = [];
+    const folderIds = [];
+    for (const fav of favs) {
+      if (fav.entityType === 'FILE') fileIds.push(fav.entityId);
+      else folderIds.push(fav.entityId);
+    }
     const [files, folders] = await Promise.all([
       prisma.driveFile.findMany({ where: { id: { in: fileIds }, userId, deletedAt: null }, select: FILE_SELECT, orderBy }),
       prisma.folder.findMany({ where: { id: { in: folderIds }, userId, deletedAt: null }, orderBy: { name: 'asc' } }),
     ]);
-    const set = new Set(fileIds);
-    return { view, folders: folders.map((f) => ({ ...f, favorite: true })), files: files.map((f) => shapeFile(f, set)), breadcrumb: [] };
+    const favoriteFileIds = new Set(fileIds);
+    return {
+      view,
+      folders: folders.map((folder) => ({ ...folder, favorite: true })),
+      files: files.map((file) => shapeFile(file, favoriteFileIds)),
+      breadcrumb: [],
+    };
   }
 
   if (view === 'recent') {
     const recents = await prisma.recentView.findMany({ where: { userId, entityType: 'FILE' }, orderBy: { viewedAt: 'desc' }, take: 50 });
-    const files = await prisma.driveFile.findMany({ where: { id: { in: recents.map((r) => r.entityId) }, userId, deletedAt: null }, select: FILE_SELECT });
+    const recentIds = recents.map((r) => r.entityId);
+    const files = await prisma.driveFile.findMany({ where: { id: { in: recentIds }, userId, deletedAt: null }, select: FILE_SELECT });
+    // Giữ thứ tự "xem gần nhất trước"; file đã xóa hoặc không còn của mình thì bỏ qua
     const byId = new Map(files.map((f) => [f.id, f]));
-    const ordered = recents.map((r) => byId.get(r.entityId)).filter(Boolean);
+    const ordered = [];
+    for (const id of recentIds) {
+      if (byId.has(id)) ordered.push(byId.get(id));
+    }
     const favs = await LibraryModel.favoriteIds(userId, 'FILE', ordered.map((f) => f.id));
     return { view, folders: [], files: ordered.map((f) => shapeFile(f, favs)), breadcrumb: [] };
   }
@@ -321,7 +344,11 @@ async function getFile(userId, id) {
   const full = await prisma.driveFile.findUnique({ where: { id: f.id }, select: FILE_SELECT });
   const favs = await LibraryModel.favoriteIds(userId, 'FILE', [id]);
   await LibraryModel.touchRecent(userId, 'FILE', id);
-  return { ...shapeFile(full, favs), isOwner: f.userId === userId, breadcrumb: f.userId === userId && f.folderId ? await breadcrumb(userId, f.folderId) : [] };
+  const isOwner = f.userId === userId;
+  // Đường dẫn thư mục chỉ có ý nghĩa với chủ sở hữu (người được chia sẻ không thấy thư mục của họ)
+  let trail = [];
+  if (isOwner && f.folderId) trail = await breadcrumb(userId, f.folderId);
+  return { ...shapeFile(full, favs), isOwner, breadcrumb: trail };
 }
 
 async function setTags(userId, fileId, names) {
@@ -413,14 +440,20 @@ async function fileText(userId, id, { maxChars = 200000 } = {}) {
   const doc = await prisma.document.findUnique({ where: { fileId: f.id } });
   if (!doc) throw badRequest('Định dạng này không hỗ trợ trích xuất văn bản');
   if (doc.status !== 'READY') return { status: doc.status, errorMessage: doc.errorMessage, text: '' };
-  const chunks = await prisma.documentChunk.findMany({ where: { documentId: doc.id }, orderBy: { chunkIndex: 'asc' }, select: { content: true, charStart: true, charEnd: true, pageNumber: true } });
-  // Ghép lại các đoạn, bỏ phần chồng lấn
+  const chunks = await prisma.documentChunk.findMany({
+    where: { documentId: doc.id },
+    orderBy: { chunkIndex: 'asc' },
+    select: { content: true, charStart: true, charEnd: true, pageNumber: true },
+  });
+  // Ghép lại các đoạn. Các đoạn liền nhau có phần chồng lấn (để tìm kiếm không mất ngữ cảnh) => bỏ phần lặp
   let text = '';
   let lastEnd = 0;
-  for (const c of chunks) {
-    const skip = Math.max(0, lastEnd - c.charStart);
-    text += (text && skip === 0 ? '\n\n' : '') + c.content.slice(skip);
-    lastEnd = c.charEnd;
+  for (const chunk of chunks) {
+    const overlap = Math.max(0, lastEnd - chunk.charStart);
+    // Không chồng lấn = đoạn mới (vd. trang mới) => thêm dòng trống ngăn cách
+    if (text && overlap === 0) text += '\n\n';
+    text += chunk.content.slice(overlap);
+    lastEnd = chunk.charEnd;
     if (text.length > maxChars) break;
   }
   return { status: doc.status, pageCount: doc.pageCount, charCount: doc.charCount, text: text.slice(0, maxChars), truncated: text.length > maxChars };
@@ -444,17 +477,19 @@ async function aiAction(userId, id, action) {
     if (file.userId !== userId) throw forbidden('Chỉ chủ sở hữu mới phân loại được tài liệu');
     const t = await docTextForAi(userId, id);
     const subjects = await prisma.subject.findMany({ where: { userId, deletedAt: null }, select: { id: true, name: true } });
+    const subjectNames = subjects.map((subject) => subject.name).join('; ') || '(chưa có)';
+    const content = `Tên file: ${file.originalName}\nDanh sách môn học: ${subjectNames}\n\nNội dung (trích đầu tài liệu):\n${t.text.slice(0, 6000)}`;
     const { data } = await AiModel.completeJson(userId, 'drive.classify', {
       system: aiPrompts.CLASSIFY,
-      messages: [
-        {
-          role: 'user',
-          content: `Tên file: ${file.originalName}\nDanh sách môn học: ${subjects.map((s) => s.name).join('; ') || '(chưa có)'}\n\nNội dung (trích đầu tài liệu):\n${t.text.slice(0, 6000)}`,
-        },
-      ],
+      messages: [{ role: 'user', content }],
       maxTokens: 400,
     });
-    const match = subjects.find((s) => data?.subject && s.name.toLowerCase() === String(data.subject).toLowerCase());
+    // AI chỉ trả TÊN môn => tìm môn thật của người dùng có cùng tên (không phân biệt hoa thường)
+    let match = null;
+    if (data?.subject) {
+      const suggestedName = String(data.subject).toLowerCase();
+      match = subjects.find((subject) => subject.name.toLowerCase() === suggestedName);
+    }
     return {
       suggestion: {
         subjectId: match?.id ?? null,
@@ -469,9 +504,10 @@ async function aiAction(userId, id, action) {
   const spec = aiPrompts.TEXT_ACTIONS[action];
   if (!spec) throw badRequest('Thao tác AI không hợp lệ');
   const t = await docTextForAi(userId, id);
+  const truncatedNote = t.truncated ? ' (đã cắt bớt vì quá dài)' : '';
   const result = await AiModel.complete(userId, `drive.${action}`, {
     system: aiPrompts.BASE,
-    messages: [{ role: 'user', content: `${spec.instruction}\n\nTài liệu "${file.originalName}"${t.truncated ? ' (đã cắt bớt vì quá dài)' : ''}:\n\n${t.text}` }],
+    messages: [{ role: 'user', content: `${spec.instruction}\n\nTài liệu "${file.originalName}"${truncatedNote}:\n\n${t.text}` }],
   });
   return { action, title: spec.title, content: result.text, truncated: t.truncated };
 }
@@ -481,14 +517,43 @@ async function ask(userId, fileIds, question) {
   AiModel.ensureConfigured();
   for (const id of fileIds) await readableFile(userId, id);
   const { method, chunks } = await RetrievalModel.retrieve(userId, question, { fileIds, limit: 6 });
+  // Không có đoạn liên quan => trả lời ngay, không gọi AI (tránh AI tự bịa nội dung)
   if (!chunks.length) {
-    return { answer: 'Không tìm thấy đoạn nào trong tài liệu liên quan tới câu hỏi. Hãy thử diễn đạt khác hoặc dùng từ khóa có trong tài liệu.', sources: [], method };
+    const answer = 'Không tìm thấy căn cứ trong tài liệu đã chọn. Hãy thử đổi cách hỏi hoặc kiểm tra tài liệu.';
+    return { answer, sources: [], method, noSource: true };
   }
   const result = await AiModel.complete(userId, 'drive.ask', {
-    system: `${aiPrompts.BASE}\n${aiPrompts.DOC_RULES}`,
+    system: `${aiPrompts.BASE}\n${aiPrompts.DOC_RULES}\nChỉ dùng số trích dẫn [n] có trong danh sách đoạn trích.`,
     messages: [{ role: 'user', content: `ĐOẠN TRÍCH TÀI LIỆU:\n${RetrievalModel.formatContext(chunks)}\n\nCÂU HỎI: ${question}` }],
   });
-  return { answer: result.text, method, sources: chunks.map((c, i) => ({ ref: i + 1, fileId: c.fileId, fileName: c.fileName, pageNumber: c.pageNumber, chunkIndex: c.chunkIndex, excerpt: c.content.slice(0, 300), score: c.score })) };
+  // Nguồn trích dẫn: số thứ tự [1], [2]... khớp với số trong câu trả lời của AI
+  const allSources = [];
+  for (const [index, chunk] of chunks.entries()) {
+    allSources.push({
+      ref: index + 1,
+      fileId: chunk.fileId,
+      fileName: chunk.fileName,
+      pageNumber: chunk.pageNumber,
+      chunkIndex: chunk.chunkIndex,
+      excerpt: chunk.content.slice(0, 300),
+      score: chunk.score,
+    });
+  }
+  // Bỏ số trích dẫn không khớp đoạn nào; chỉ trả về nguồn AI thực sự trích (nếu AI không ghi số => giữ tất cả, đánh dấu uncited)
+  const checked = cleanCitations(result.text, allSources.length);
+  const picked = pickSources(allSources, checked.citedRefs);
+  return { answer: checked.text, method, sources: picked.items, uncited: picked.uncited };
+}
+
+/** Một đoạn văn bản cụ thể của tài liệu (mở đúng đoạn khi bấm vào nguồn trích dẫn). */
+async function getChunk(userId, id, chunkIndex) {
+  const f = await readableFile(userId, id);
+  const chunk = await prisma.documentChunk.findFirst({
+    where: { chunkIndex, document: { fileId: f.id, status: 'READY' } },
+    select: { chunkIndex: true, pageNumber: true, content: true },
+  });
+  if (!chunk) throw notFound('Không tìm thấy đoạn này – tài liệu có thể đã được xử lý lại');
+  return { fileId: f.id, fileName: f.originalName, ...chunk };
 }
 
 export const DriveModel = {
@@ -508,6 +573,7 @@ export const DriveModel = {
   listTags,
   aiAction,
   ask,
+  getChunk,
   readableFile,
   ownFile,
 };

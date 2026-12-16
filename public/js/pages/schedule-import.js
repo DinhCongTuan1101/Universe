@@ -7,6 +7,7 @@ import { api, download } from '../core/api.js';
 import { navigate } from '../core/router.js';
 import { toast, showError, select, field, withLoading, confirmDialog } from '../core/ui.js';
 import { DAY_NAMES, fmtDate, periodLabel } from '../core/format.js';
+import { saveWithConflictCheck } from './schedule-conflict.js';
 
 export function mount(container) {
   let preview = null;
@@ -213,7 +214,9 @@ export function mount(container) {
         if (!chosen.length) return toast.error('Hãy chọn ít nhất một môn học');
         const invalid = chosen.find((s) => !s.name || s.periods.some((x) => !x.startDate || !x.endDate || x.startDate > x.endDate || !x.sessions.length));
         if (invalid) return toast.error(`Môn "${invalid.name || '(chưa đặt tên)'}" còn khoảng lịch thiếu ngày hoặc không có buổi học`);
-        if (p.conflicts.length && !(await confirmDialog({ title: 'Vẫn nhập dù có xung đột?', message: `Có ${p.conflicts.length} xung đột lịch học. Dữ liệu vẫn được nhập và các xung đột sẽ được đánh dấu trên lịch.`, confirmText: 'Vẫn nhập' }))) return;
+        // Trùng giữa các môn TRONG FILE: chỉ cảnh báo (trùng với lịch đã có được kiểm tra riêng ở dưới)
+        const internalConflicts = p.conflicts.filter((c) => c.a.source === 'new' && c.b.source === 'new');
+        if (internalConflicts.length && !(await confirmDialog({ title: 'Trong file có môn trùng tiết', message: `Có ${internalConflicts.length} chỗ trùng tiết giữa các môn trong chính file này. Các buổi đó vẫn được nhập và được đánh dấu xung đột trên lịch.`, confirmText: 'Tiếp tục' }))) return;
         const payload = {
           duplicateMode: dupMode.value,
           applyProfile: applyProfile.checked,
@@ -231,8 +234,17 @@ export function mount(container) {
         if (semChoice.value === 'new') payload.newSemester = { name: semName.value.trim() || 'Học kỳ mới', academicYear: sem.academicYear || null, term: sem.term || null, phase: sem.phase || null, isCurrent: true };
         else payload.semesterId = Number(semChoice.value);
         try {
-          const r = await api.post(`/schedules/import/${p.importId}/confirm`, payload);
-          toast(`Đã nhập ${r.created} môn, ${r.meetings} buổi học${r.skipped ? ` (bỏ qua ${r.skipped} môn đã có)` : ''}`);
+          // Kiểm tra trùng với môn đã có (không lưu). Có trùng => hộp thoại xác nhận trước khi lưu.
+          const r = await saveWithConflictCheck({
+            newName: 'Thời khóa biểu trong file',
+            confirmText: 'Xóa môn cũ và nhập',
+            cancelText: 'Không nhập',
+            check: () => api.post(`/schedules/import/${p.importId}/check-conflicts`, payload),
+            save: (replaceSubjectIds) => api.post(`/schedules/import/${p.importId}/confirm`, { ...payload, replaceSubjectIds }),
+          });
+          if (!r) return; // người dùng chọn "Không nhập": bản xem trước vẫn giữ nguyên, chưa lưu gì
+          const removedText = r.removedForConflict ? `, xóa ${r.removedForConflict} môn cũ bị trùng` : '';
+          toast(`Đã nhập ${r.created} môn, ${r.meetings} buổi học${r.skipped ? ` (bỏ qua ${r.skipped} môn đã có)` : ''}${removedText}`);
           navigate(`/schedule?semester=${r.semesterId}&date=${p.stats.firstDate || ''}`);
         } catch (e) {
           showError(e);

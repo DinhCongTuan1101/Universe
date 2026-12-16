@@ -415,6 +415,19 @@ test('Notification Center, Favorites, Recently Viewed, Dashboard dùng dữ li�
   assert.equal((await B.get('/api/v1/notifications/unread-count')).body.data.unreadCount, 0);
 });
 
+test('Ôn tập khi AI chưa cấu hình: đề xuất ôn, khung giờ trống, "Việc nên học tiếp" vẫn chạy và báo rõ', async (t) => {
+  if (!need(t)) return;
+  const steps = await A.get('/api/v1/study/next-steps');
+  assert.equal(steps.status, 200, JSON.stringify(steps.body));
+  assert.ok(steps.body.data.notes.some((note) => note.kind === 'ai'), 'báo AI chưa cấu hình (chỉ là tùy chọn)');
+  const suggestions = await A.get('/api/v1/study/review-suggestions');
+  assert.equal(suggestions.status, 200);
+  assert.ok(Array.isArray(suggestions.body.data.suggestions));
+  const slots = await A.get('/api/v1/study/free-slots');
+  assert.equal(slots.status, 200);
+  assert.ok(['OK', 'NO_FREE_SLOT', 'MISSING_PERIOD_TIMES'].includes(slots.body.data.status));
+});
+
 // ---------------------------------------------------------------- Quên mật khẩu & Quản trị
 async function adminUser(name) {
   const c = await registeredUser(name);

@@ -1,5 +1,6 @@
 /** UniTask – tầng Controller: nhận req, gọi Model, trả JSON về cho frontend. */
 import { TaskModel } from '../models/taskModel.js';
+import { WorkSessionModel } from '../models/workSessionModel.js';
 
 // GET /api/v1/tasks
 export const getTasks = async (req, res) => {
@@ -75,4 +76,16 @@ export const suggestSubtasks = async (req, res) => {
 export const createSubtasks = async (req, res) => {
   const task = await TaskModel.createSubtasks(req.user.id, req.params.id, req.body.items);
   res.status(201).json({ success: true, message: 'Đã thêm các bước nhỏ', data: task });
+};
+
+// GET /api/v1/tasks/:id/schedule-suggestions – đề xuất phiên làm (chưa lưu)
+export const getScheduleSuggestions = async (req, res) => {
+  const result = await WorkSessionModel.suggest(req.user.id, req.params.id, req.query);
+  res.status(200).json({ success: true, message: 'Thành công', data: result });
+};
+
+// POST /api/v1/tasks/:id/work-sessions – lưu các phiên người dùng đã xác nhận
+export const createWorkSessions = async (req, res) => {
+  const result = await WorkSessionModel.createSessions(req.user.id, req.params.id, req.body);
+  res.status(201).json({ success: true, message: `Đã xếp ${result.created.length} phiên làm`, data: result });
 };

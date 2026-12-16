@@ -38,6 +38,7 @@ import postRoutes from "./routes/postRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
 import searchRoutes from "./routes/searchRoutes.js";
 import libraryRoutes from "./routes/libraryRoutes.js";
+import studyRoutes from "./routes/studyRoutes.js";
 
 const app = express(); // Gọi hàm express() để tạo đối tượng ứng dụng Express và gán vào biến app.
 app.disable("x-powered-by"); // không cho biết server dùng Express
@@ -111,6 +112,7 @@ app.use("/api/v1/community", postRoutes); // UniShare
 app.use("/api/v1/notifications", notificationRoutes);
 app.use("/api/v1/search", searchRoutes); // UniSearch
 app.use("/api/v1/library", libraryRoutes); // Yêu thích,Gần đây,Thùng rác,Lịch sử
+app.use("/api/v1/study", studyRoutes); // Ôn tập: quiz → task ôn → lịch → đo tiến bộ
 app.use("/api", notFoundApi); // API không tồn tại => 404 dạng JSON
 
 // ---------------- 3. Frontend (thư mục public) ----------------

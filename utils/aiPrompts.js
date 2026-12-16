@@ -17,7 +17,8 @@ const TEXT_ACTIONS = {
 
 const QUIZ_JSON = `Trả về JSON đúng định dạng:
 {"questions":[{"type":"SINGLE|MULTIPLE|TRUE_FALSE|SHORT","content":"câu hỏi","options":[{"id":"a","text":"..."}],"correctAnswer":<"a" | ["a","c"] | true/false | ["đáp án chấp nhận"]>,"explanation":"giải thích ngắn","difficulty":"EASY|MEDIUM|HARD","topic":"chủ đề ngắn"}]}
-Quy tắc: SINGLE có đúng 1 đáp án đúng, 4 lựa chọn a–d; MULTIPLE có ≥2 đáp án đúng; TRUE_FALSE không có options và correctAnswer là true/false; SHORT không có options và correctAnswer là mảng các đáp án chấp nhận (ngắn gọn).`;
+Quy tắc: SINGLE có đúng 1 đáp án đúng, 4 lựa chọn a–d; MULTIPLE có ≥2 đáp án đúng; TRUE_FALSE không có options và correctAnswer là true/false; SHORT không có options và correctAnswer là mảng các đáp án chấp nhận (ngắn gọn).
+Mỗi câu BẮT BUỘC có "topic" (2–5 từ, lấy từ nội dung tài liệu); các câu cùng nội dung dùng CÙNG MỘT tên topic để thống kê được chủ đề còn yếu.`;
 
 function quizPrompt({ count, types, difficulty, chapter }) {
   return `${BASE}
@@ -44,7 +45,8 @@ const TASK_PRIORITY = `${BASE}
 Chỉ ĐỀ XUẤT – không tự thay đổi dữ liệu.`;
 
 const STUDY_PLAN = `${BASE}
-Dựa trên danh sách công việc/deadline và lịch học, lập kế hoạch học tập 7 ngày tới (Markdown, theo ngày, có khung giờ gợi ý, tránh trùng lịch học). Kết thúc bằng 3 lời khuyên.`;
+Dựa trên danh sách công việc/deadline và lịch học, lập kế hoạch học tập 7 ngày tới (Markdown, theo ngày, có khung giờ gợi ý, tránh trùng lịch học). Kết thúc bằng 3 lời khuyên.
+Chỉ dùng giờ học được cung cấp. Buổi học ghi "chưa cấu hình giờ" thì KHÔNG tự suy ra giờ cụ thể từ số tiết: chỉ gợi ý theo buổi (sáng/chiều/tối) khác với buổi đó và nói rõ giờ học chưa được cấu hình.`;
 
 const PROGRESS = `${BASE}
 Tóm tắt tiến độ công việc: đã xong, đang làm, sắp đến hạn, quá hạn, rủi ro và đề xuất bước tiếp theo. Ngắn gọn bằng Markdown.`;

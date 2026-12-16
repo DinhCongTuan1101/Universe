@@ -221,12 +221,18 @@ test('file KMA thật: cấu trúc đọc được', { skip: realFiles.length ? 
       }
     }
   }
-  // File có dữ liệu thực tế: 7 học phần / 21 tín chỉ (theo mô tả của người dùng)
-  const withData = realFiles
-    .map((f) => parseScheduleFile(fs.readFileSync(path.join(REAL_DIR, f)), f))
-    .find((r) => r.subjects.length > 0);
-  if (withData) {
-    assert.equal(withData.subjects.length, 7);
-    assert.equal(withData.meta.totalCredits, 21);
+  // Đối chiếu với số liệu trong CHÍNH file (mỗi học kỳ một khác nên không ghi cứng số môn / tín chỉ)
+  for (const f of realFiles) {
+    const buffer = fs.readFileSync(path.join(REAL_DIR, f));
+    const r = parseScheduleFile(buffer, f);
+    if (!r.subjects.length) continue; // file mẫu trống
+    const wb = XLSX.read(buffer, { type: 'buffer' });
+    const raw = Object.values(wb.Sheets[wb.SheetNames[0]]).map((cell) => (typeof cell?.v === 'string' ? cell.v : '')).join('\n');
+    const periods = r.subjects.flatMap((s) => s.periods);
+    const sessions = periods.flatMap((p) => p.sessions);
+    assert.equal(r.meta.totalCredits, r.meta.declaredTotalCredits, `${f}: tổng tín chỉ đọc được phải khớp dòng "Tổng cộng"`);
+    assert.equal(periods.length, raw.match(/Từ\s+\d{1,2}\/\d{1,2}\/\d{4}\s+đến/gi)?.length, `${f}: sót hoặc thừa khoảng ngày`);
+    // Một dòng có tiết không liền nhau (vd. 1,2,5) được tách thành nhiều buổi => không ít hơn số dòng
+    assert.ok(sessions.length >= raw.match(/(Thứ\s*[2-7]|Chủ nhật)\s+tiết/gi)?.length, `${f}: sót buổi học`);
   }
 });

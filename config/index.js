@@ -160,6 +160,8 @@ const ai = {
   problem: aiProblem,
   chatModel: readText("AI_CHAT_MODEL", aiDefaults.chatModel),
   embeddingModel: readText("AI_EMBEDDING_MODEL", aiDefaults.embeddingModel),
+  // Model dự phòng (tùy chọn): chỉ dùng cho lần thử lại duy nhất khi model chính báo quá tải. Để trống = thử lại model chính.
+  fallbackModel: readText("AI_FALLBACK_MODEL", ""),
   embeddingsEnabled: readBoolean("AI_EMBEDDINGS_ENABLED", true),
   timeoutMs: readNumber("AI_TIMEOUT_MS", 60000),
   maxInputChars: readNumber("AI_MAX_INPUT_CHARS", 24000),

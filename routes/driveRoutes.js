@@ -15,6 +15,7 @@ import {
   downloadFile,
   previewFile,
   getFileText,
+  getFileChunk,
   reprocessFile,
   createEmbeddings,
   runFileAi,
@@ -32,6 +33,7 @@ import {
   validateUpdateFile,
   validateCopyFile,
   validateFileAi,
+  validateFileChunk,
   validateAskDocuments,
 } from '../middlewares/validators/driveValidator.js';
 
@@ -56,6 +58,7 @@ router.delete('/files/:id', validateId, deleteFile);
 router.get('/files/:id/download', validateId, downloadFile);
 router.get('/files/:id/preview', validateId, previewFile);
 router.get('/files/:id/text', validateId, getFileText);
+router.get('/files/:id/chunks/:chunkIndex', validateFileChunk, getFileChunk);
 
 // Xử lý tài liệu và AI
 router.post('/files/:id/reprocess', validateId, reprocessFile);

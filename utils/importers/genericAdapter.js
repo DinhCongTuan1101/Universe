@@ -134,7 +134,9 @@ function parse(workbook) {
     });
   }
   result.subjects = [...subjects.values()];
-  result.meta.totalCredits = result.subjects.reduce((s, x) => s + (x.credits || 0), 0);
+  let totalCredits = 0;
+  for (const subject of result.subjects) totalCredits += subject.credits || 0;
+  result.meta.totalCredits = totalCredits;
   result.meta.subjectCount = result.subjects.length;
   if (!result.subjects.length) result.warnings.push('File không có dòng dữ liệu nào.');
   return result;

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { validate } from '../validate.js';
-import { color, idParams, isoDate, optionalId, optionalText } from './common.js';
+import { color, id, idParams, isoDate, optionalId, optionalText } from './common.js';
 
 const emptyToNull = (value) => (value === '' ? null : value);
 
@@ -46,6 +46,8 @@ const subjectFields = z.object({
   note: optionalText(5000),
   semesterId: optionalId,
   periods: z.array(schedulePeriod).max(40),
+  // Danh sách môn cũ người dùng ĐÃ XÁC NHẬN xóa vì trùng lịch. Server vẫn tự kiểm tra lại, không tin mù quáng.
+  replaceSubjectIds: z.array(id).max(60).optional(),
 });
 
 // Khi tạo mới: không gửi periods => môn học chưa có lịch
@@ -66,6 +68,7 @@ const importData = z.object({
   newSemester: semesterFields.optional(),
   duplicateMode: z.enum(['skip', 'replace']).default('skip'),
   applyProfile: z.boolean().default(false),
+  replaceSubjectIds: z.array(id).max(60).optional(),
   subjects: z
     .array(
       newSubject.omit({ semesterId: true }).extend({
@@ -84,6 +87,14 @@ export const validateUpdateSemester = validate({ params: idParams, body: semeste
 export const validateSubjectList = validate({ query: z.object({ semesterId: optionalId }) });
 export const validateCreateSubject = validate({ body: newSubject });
 export const validateUpdateSubject = validate({ params: idParams, body: subjectFields.partial() });
+// Bước kiểm tra trùng lịch (không lưu): subjectId = môn đang sửa, để không tự so với chính nó
+export const validateCheckSubjectConflicts = validate({
+  body: z.object({
+    subjectId: optionalId,
+    name: z.string().trim().max(191).optional(),
+    periods: z.array(schedulePeriod).max(40).default([]),
+  }),
+});
 
 export const validateMeetingList = validate({
   query: z
@@ -102,3 +113,4 @@ export const validateUpdateMeeting = validate({
 
 export const validateRevalidateImport = validate({ params: idParams, body: importData.pick({ subjects: true }) });
 export const validateConfirmImport = validate({ params: idParams, body: importData });
+export const validateCheckImportConflicts = validateConfirmImport; // cùng dữ liệu với bước xác nhận

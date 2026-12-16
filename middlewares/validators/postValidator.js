@@ -3,7 +3,7 @@ import { validate } from '../validate.js';
 import { PostModel } from '../../models/postModel.js';
 import { booleanQuery, id, idParams, optionalId, optionalText, pagination, searchText } from './common.js';
 
-const postType = z.enum(['ARTICLE', 'DOCUMENT', 'NOTE', 'OUTLINE', 'RESOURCE']);
+const postType = z.enum(['ARTICLE', 'DOCUMENT', 'NOTE', 'OUTLINE', 'RESOURCE', 'QUIZ']);
 const postStatus = z.enum(['PUBLISHED', 'HIDDEN', 'REMOVED']);
 
 const webLink = z.preprocess(
@@ -25,6 +25,7 @@ const postFields = z.object({
   topic: optionalText(120),
   fileId: optionalId,
   noteId: optionalId,
+  quizSetId: optionalId, // bộ câu hỏi UniQuiz (chỉ với type = QUIZ)
   externalUrl: webLink,
   license: optionalText(60),
   copyrightConfirmed: z.boolean().optional(),

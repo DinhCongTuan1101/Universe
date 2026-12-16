@@ -61,7 +61,7 @@ export function mount(container, { meta }) {
 }
 
 const FEATURES = [
-  ['calendar', 'Nhập TKB KMA'],
+  ['calendar', 'Xây dựng thời khóa biểu'],
   ['folder', 'Lưu trữ tài liệu'],
   ['note', 'Ghi chú khối'],
   ['task', 'Kanban & deadline'],

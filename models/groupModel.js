@@ -11,8 +11,30 @@ import { AiModel } from './aiModel.js';
 import aiPrompts from '../utils/aiPrompts.js';
 import { notFound, forbidden, badRequest, conflict } from '../utils/errors.js';
 
+// Bỏ các ký tự dễ nhầm (I, O, 0, 1) để người dùng gõ mã tham gia không bị sai
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const newCode = () => Array.from({ length: 8 }, () => CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]).join('');
+const CODE_LENGTH = 8;
+const TASK_STATUS_LABELS = { TODO: 'Cần làm', IN_PROGRESS: 'Đang làm', DONE: 'Hoàn thành' };
+
+/** Mã tham gia ngẫu nhiên 8 ký tự (crypto.randomInt an toàn hơn Math.random). */
+function newCode() {
+  let code = '';
+  for (let i = 0; i < CODE_LENGTH; i++) {
+    code += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
+  }
+  return code;
+}
+
+/** Thử tối đa 6 mã để tránh trùng mã của nhóm khác (cột joinCode là UNIQUE). */
+async function generateUniqueJoinCode() {
+  let joinCode = newCode();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const taken = await prisma.group.findUnique({ where: { joinCode } });
+    if (!taken) break;
+    joinCode = newCode();
+  }
+  return joinCode;
+}
 
 const MEMBER_SELECT = { id: true, role: true, joinedAt: true, user: { select: { id: true, fullName: true, email: true, avatarPath: true } } };
 
@@ -34,9 +56,17 @@ async function groupLog(userId, groupId, action, summary, opts = {}) {
   await ActivityModel.log(userId, action, summary, { ...opts, groupId });
 }
 
+/** Id các thành viên nhóm (bỏ một người nếu cần, vd: không tự gửi thông báo cho chính mình). */
 async function memberIds(groupId, exceptUserId) {
-  const rows = await prisma.groupMember.findMany({ where: { groupId, ...(exceptUserId ? { NOT: { userId: exceptUserId } } : {}) }, select: { userId: true } });
+  const where = { groupId };
+  if (exceptUserId) where.NOT = { userId: exceptUserId };
+  const rows = await prisma.groupMember.findMany({ where, select: { userId: true } });
   return rows.map((r) => r.userId);
+}
+
+/** Gửi thông báo hoạt động nhóm cho một hoặc nhiều người. */
+function notifyGroup(recipients, title, link, body) {
+  return NotificationModel.notify(recipients, { type: 'group.activity', title, body, link });
 }
 
 // ------------------------------------------------------------------ Nhóm
@@ -55,12 +85,18 @@ async function getAll(userId) {
     include: { group: { select: { id: true, name: true, color: true } }, inviter: { select: { fullName: true } } },
     orderBy: { createdAt: 'desc' },
   });
-  return { groups: rows.map(({ members, ...g }) => ({ ...g, myRole: members[0]?.role })), invites };
+  // members chỉ chứa dòng của chính người dùng => lấy ra vai trò của họ trong từng nhóm
+  const groups = [];
+  for (const row of rows) {
+    const { members, ...group } = row;
+    groups.push({ ...group, myRole: members[0]?.role });
+  }
+  return { groups, invites };
 }
 
 async function create(userId, { name, description, color }) {
-  let joinCode = newCode();
-  for (let i = 0; i < 5 && (await prisma.group.findUnique({ where: { joinCode } })); i++) joinCode = newCode();
+  const joinCode = await generateUniqueJoinCode();
+  // Người tạo nhóm đồng thời là trưởng nhóm đầu tiên
   const g = await prisma.group.create({
     data: { name, description, color, ownerId: userId, joinCode, members: { create: { userId, role: 'LEADER' } } },
   });
@@ -78,24 +114,38 @@ async function getById(userId, groupId) {
       _count: { select: { resources: true, tasks: { where: { deletedAt: null } } } },
     },
   });
-  const [taskCounts, pendingInvites] = await Promise.all([
-    prisma.task.groupBy({ by: ['status'], where: { groupId, deletedAt: null, parentId: null }, _count: true }),
-    isLeader
-      ? prisma.groupInvite.findMany({ where: { groupId, status: 'PENDING' }, include: { invitee: { select: { id: true, fullName: true, email: true } } } })
-      : [],
-  ]);
-  const progress = { TODO: 0, IN_PROGRESS: 0, DONE: 0 };
-  for (const t of taskCounts) progress[t.status] = t._count;
-  const total = progress.TODO + progress.IN_PROGRESS + progress.DONE;
+  const progress = await taskProgress(groupId);
+
+  // Chỉ trưởng nhóm thấy mã mời và danh sách lời mời đang chờ
+  let pendingInvites = [];
+  if (isLeader) {
+    pendingInvites = await prisma.groupInvite.findMany({
+      where: { groupId, status: 'PENDING' },
+      include: { invitee: { select: { id: true, fullName: true, email: true } } },
+    });
+  }
+
   await LibraryModel.touchRecent(userId, 'GROUP', groupId);
   return {
     ...g,
-    joinCode: isLeader ? g.joinCode : undefined, // chỉ trưởng nhóm thấy mã mời
+    joinCode: isLeader ? g.joinCode : undefined,
     myRole: isLeader ? 'LEADER' : 'MEMBER',
     isOwner,
-    progress: { ...progress, total, percent: total ? Math.round((progress.DONE / total) * 100) : 0 },
+    progress,
     pendingInvites,
   };
+}
+
+/** Đếm nhiệm vụ chính (không tính việc con) theo trạng thái và % hoàn thành. */
+async function taskProgress(groupId) {
+  const counts = await prisma.task.groupBy({ by: ['status'], where: { groupId, deletedAt: null, parentId: null }, _count: true });
+  const progress = { TODO: 0, IN_PROGRESS: 0, DONE: 0 };
+  for (const row of counts) progress[row.status] = row._count;
+
+  const total = progress.TODO + progress.IN_PROGRESS + progress.DONE;
+  let percent = 0;
+  if (total > 0) percent = Math.round((progress.DONE / total) * 100);
+  return { ...progress, total, percent };
 }
 
 async function update(userId, groupId, data) {
@@ -109,7 +159,8 @@ async function remove(userId, groupId) {
   const { isOwner, group } = await membership(userId, groupId);
   if (!isOwner) throw forbidden('Chỉ người tạo nhóm mới được xóa nhóm');
   await prisma.group.update({ where: { id: groupId }, data: { deletedAt: new Date() } });
-  await NotificationModel.notify(await memberIds(groupId, userId), { type: 'group.activity', title: `Nhóm "${group.name}" đã bị giải tán`, link: '/groups' });
+  const recipients = await memberIds(groupId, userId);
+  await notifyGroup(recipients, `Nhóm "${group.name}" đã bị giải tán`, '/groups');
 }
 
 async function regenerateCode(userId, groupId) {
@@ -134,7 +185,8 @@ async function addMember(userId, group) {
     prisma.groupInvite.updateMany({ where: { groupId: group.id, inviteeId: userId, status: 'PENDING' }, data: { status: 'ACCEPTED' } }),
   ]);
   await groupLog(userId, group.id, 'group.join', `${user.fullName} đã tham gia nhóm`, { entityType: 'GROUP', entityId: group.id });
-  await NotificationModel.notify(await memberIds(group.id, userId), { type: 'group.activity', title: `${user.fullName} đã tham gia "${group.name}"`, link: `/groups/${group.id}` });
+  const recipients = await memberIds(group.id, userId);
+  await notifyGroup(recipients, `${user.fullName} đã tham gia "${group.name}"`, `/groups/${group.id}`);
 }
 
 async function invite(userId, groupId, email) {
@@ -147,7 +199,12 @@ async function invite(userId, groupId, email) {
   if (pending) throw conflict('Đã gửi lời mời cho người này');
   const inv = await prisma.groupInvite.create({ data: { groupId, inviterId: userId, inviteeId: invitee.id } });
   const inviter = await prisma.user.findUnique({ where: { id: userId }, select: { fullName: true } });
-  await NotificationModel.notify(invitee.id, { type: 'group.invite', title: `${inviter.fullName} mời bạn vào nhóm "${group.name}"`, body: 'Mở UniGroup để chấp nhận hoặc từ chối.', link: '/groups?tab=invites' });
+  await NotificationModel.notify(invitee.id, {
+    type: 'group.invite',
+    title: `${inviter.fullName} mời bạn vào nhóm "${group.name}"`,
+    body: 'Mở UniGroup để chấp nhận hoặc từ chối.',
+    link: '/groups?tab=invites',
+  });
   await groupLog(userId, groupId, 'group.invite', `Mời ${invitee.fullName} vào nhóm`);
   return inv;
 }
@@ -155,14 +212,19 @@ async function invite(userId, groupId, email) {
 async function respondInvite(userId, inviteId, accept) {
   const inv = await prisma.groupInvite.findFirst({ where: { id: inviteId, inviteeId: userId, status: 'PENDING' }, include: { group: true } });
   if (!inv || inv.group.deletedAt) throw notFound('Lời mời không còn hiệu lực');
-  if (accept) {
-    const exists = await prisma.groupMember.findUnique({ where: { groupId_userId: { groupId: inv.groupId, userId } } });
-    if (!exists) await addMember(userId, inv.group);
-    else await prisma.groupInvite.update({ where: { id: inviteId }, data: { status: 'ACCEPTED' } });
-    return { groupId: inv.groupId, status: 'ACCEPTED' };
+  if (!accept) {
+    await prisma.groupInvite.update({ where: { id: inviteId }, data: { status: 'DECLINED' } });
+    return { groupId: inv.groupId, status: 'DECLINED' };
   }
-  await prisma.groupInvite.update({ where: { id: inviteId }, data: { status: 'DECLINED' } });
-  return { groupId: inv.groupId, status: 'DECLINED' };
+
+  // Có thể đã vào nhóm bằng mã tham gia trước đó => chỉ cần đánh dấu lời mời đã nhận
+  const alreadyMember = await prisma.groupMember.findUnique({ where: { groupId_userId: { groupId: inv.groupId, userId } } });
+  if (alreadyMember) {
+    await prisma.groupInvite.update({ where: { id: inviteId }, data: { status: 'ACCEPTED' } });
+  } else {
+    await addMember(userId, inv.group);
+  }
+  return { groupId: inv.groupId, status: 'ACCEPTED' };
 }
 
 async function cancelInvite(userId, groupId, inviteId) {
@@ -175,21 +237,37 @@ async function leave(userId, groupId) {
   const { isOwner, group } = await membership(userId, groupId);
   if (isOwner) throw badRequest('Người tạo nhóm không thể rời nhóm. Hãy chuyển quyền sở hữu hoặc giải tán nhóm.');
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { fullName: true } });
+  // Rời nhóm và trả lại các việc chưa xong được giao cho người này (cùng một transaction)
   await prisma.$transaction([
     prisma.groupMember.delete({ where: { groupId_userId: { groupId, userId } } }),
-    prisma.task.updateMany({ where: { groupId, assigneeId: userId, status: { not: 'DONE' } }, data: { assigneeId: null } }),
+    unassignOpenTasks(groupId, userId),
   ]);
   await groupLog(userId, groupId, 'group.leave', `${user.fullName} đã rời nhóm`);
-  await NotificationModel.notify(await memberIds(groupId), { type: 'group.activity', title: `${user.fullName} đã rời "${group.name}"`, link: `/groups/${groupId}` });
+  const recipients = await memberIds(groupId);
+  await notifyGroup(recipients, `${user.fullName} đã rời "${group.name}"`, `/groups/${groupId}`);
+}
+
+/** Câu lệnh bỏ giao các việc chưa xong của một người (dùng khi họ rời / bị xóa khỏi nhóm). */
+function unassignOpenTasks(groupId, assigneeId) {
+  return prisma.task.updateMany({ where: { groupId, assigneeId, status: { not: 'DONE' } }, data: { assigneeId: null } });
+}
+
+async function findMember(groupId, memberUserId) {
+  const member = await prisma.groupMember.findUnique({
+    where: { groupId_userId: { groupId, userId: memberUserId } },
+    include: { user: { select: { fullName: true } } },
+  });
+  if (!member) throw notFound('Không tìm thấy thành viên');
+  return member;
 }
 
 async function updateMember(userId, groupId, memberUserId, { role }) {
   const { group } = await requireLeader(userId, groupId);
   if (memberUserId === group.ownerId) throw badRequest('Không thể thay đổi vai trò của người tạo nhóm');
-  const m = await prisma.groupMember.findUnique({ where: { groupId_userId: { groupId, userId: memberUserId } }, include: { user: { select: { fullName: true } } } });
-  if (!m) throw notFound('Không tìm thấy thành viên');
+  const m = await findMember(groupId, memberUserId);
   await prisma.groupMember.update({ where: { id: m.id }, data: { role } });
-  await groupLog(userId, groupId, 'group.role', `Đặt ${m.user.fullName} làm ${role === 'LEADER' ? 'trưởng nhóm' : 'thành viên'}`);
+  const roleLabel = role === 'LEADER' ? 'trưởng nhóm' : 'thành viên';
+  await groupLog(userId, groupId, 'group.role', `Đặt ${m.user.fullName} làm ${roleLabel}`);
   return getById(userId, groupId);
 }
 
@@ -197,14 +275,10 @@ async function removeMember(userId, groupId, memberUserId) {
   const { group } = await requireLeader(userId, groupId);
   if (memberUserId === group.ownerId) throw badRequest('Không thể xóa người tạo nhóm');
   if (memberUserId === userId) throw badRequest('Hãy dùng chức năng Rời nhóm');
-  const m = await prisma.groupMember.findUnique({ where: { groupId_userId: { groupId, userId: memberUserId } }, include: { user: { select: { fullName: true } } } });
-  if (!m) throw notFound('Không tìm thấy thành viên');
-  await prisma.$transaction([
-    prisma.groupMember.delete({ where: { id: m.id } }),
-    prisma.task.updateMany({ where: { groupId, assigneeId: memberUserId, status: { not: 'DONE' } }, data: { assigneeId: null } }),
-  ]);
+  const m = await findMember(groupId, memberUserId);
+  await prisma.$transaction([prisma.groupMember.delete({ where: { id: m.id } }), unassignOpenTasks(groupId, memberUserId)]);
   await groupLog(userId, groupId, 'group.remove_member', `Xóa ${m.user.fullName} khỏi nhóm`);
-  await NotificationModel.notify(memberUserId, { type: 'group.activity', title: `Bạn đã bị xóa khỏi nhóm "${group.name}"`, link: '/groups' });
+  await notifyGroup(memberUserId, `Bạn đã bị xóa khỏi nhóm "${group.name}"`, '/groups');
 }
 
 async function transferOwnership(userId, groupId, newOwnerId) {
@@ -229,14 +303,34 @@ const TASK_INCLUDE = {
 
 async function listTasks(userId, groupId, { status, assigneeId }) {
   await membership(userId, groupId);
-  const rows = await prisma.task.findMany({
-    where: { groupId, deletedAt: null, parentId: null, ...(status ? { status } : {}), ...(assigneeId ? { assigneeId } : {}) },
+  const where = { groupId, deletedAt: null, parentId: null };
+  if (status) where.status = status;
+  if (assigneeId) where.assigneeId = assigneeId;
+
+  const tasks = await prisma.task.findMany({
+    where,
     include: TASK_INCLUDE,
     orderBy: [{ status: 'asc' }, { dueAt: { sort: 'asc', nulls: 'last' } }],
   });
-  const commentCounts = await prisma.comment.groupBy({ by: ['targetId'], where: { targetType: 'TASK', targetId: { in: rows.map((r) => r.id) }, deletedAt: null }, _count: true });
-  const cc = new Map(commentCounts.map((c) => [c.targetId, c._count]));
-  return rows.map((t) => ({ ...t, commentCount: cc.get(t.id) || 0 }));
+
+  // Bình luận nằm ở bảng Comment dùng chung => đếm riêng rồi gắn vào từng nhiệm vụ
+  const taskIds = tasks.map((t) => t.id);
+  const counts = await prisma.comment.groupBy({ by: ['targetId'], where: { targetType: 'TASK', targetId: { in: taskIds }, deletedAt: null }, _count: true });
+  const commentCountById = new Map();
+  for (const row of counts) commentCountById.set(row.targetId, row._count);
+
+  const result = [];
+  for (const task of tasks) result.push({ ...task, commentCount: commentCountById.get(task.id) || 0 });
+  return result;
+}
+
+function notifyAssigned(assigneeId, taskTitle, group) {
+  return NotificationModel.notify(assigneeId, {
+    type: 'task.assigned',
+    title: `Bạn được giao "${taskTitle}"`,
+    body: `Nhóm ${group.name}`,
+    link: `/groups/${group.id}?tab=tasks`,
+  });
 }
 
 async function checkAssignee(groupId, assigneeId) {
@@ -250,10 +344,12 @@ async function createTask(userId, groupId, data) {
   if (data.assigneeId && data.assigneeId !== userId && !isLeader) throw forbidden('Chỉ trưởng nhóm mới giao việc cho người khác');
   await checkAssignee(groupId, data.assigneeId);
   const t = await prisma.task.create({ data: { ...data, groupId, userId }, include: TASK_INCLUDE });
-  await groupLog(userId, groupId, 'group.task_create', `Tạo nhiệm vụ "${t.title}"${t.assignee ? ` – giao cho ${t.assignee.fullName}` : ''}`, { entityType: 'TASK', entityId: t.id });
-  if (t.assigneeId && t.assigneeId !== userId) {
-    await NotificationModel.notify(t.assigneeId, { type: 'task.assigned', title: `Bạn được giao "${t.title}"`, body: `Nhóm ${group.name}`, link: `/groups/${groupId}?tab=tasks` });
-  }
+
+  let summary = `Tạo nhiệm vụ "${t.title}"`;
+  if (t.assignee) summary += ` – giao cho ${t.assignee.fullName}`;
+  await groupLog(userId, groupId, 'group.task_create', summary, { entityType: 'TASK', entityId: t.id });
+
+  if (t.assigneeId && t.assigneeId !== userId) await notifyAssigned(t.assigneeId, t.title, group);
   return t;
 }
 
@@ -263,30 +359,45 @@ async function groupTask(groupId, taskId) {
   return t;
 }
 
-/** Trưởng nhóm: sửa toàn bộ. Người tạo: sửa nội dung. Người được giao: chỉ đổi trạng thái. */
+/**
+ * Quyền sửa nhiệm vụ nhóm:
+ *  - Trưởng nhóm: sửa mọi thứ.
+ *  - Người tạo: sửa nội dung, chỉ được giao việc cho chính mình.
+ *  - Người được giao (không phải người tạo): chỉ được đổi trạng thái.
+ */
+function assertCanUpdateTask(userId, isLeader, task, data) {
+  if (isLeader) return;
+  const isCreator = task.userId === userId;
+  const isAssignee = task.assigneeId === userId;
+
+  if (!isCreator && !isAssignee) throw forbidden('Bạn không có quyền sửa nhiệm vụ này');
+  if (!isCreator) {
+    for (const field of Object.keys(data)) {
+      if (field !== 'status') throw forbidden('Bạn chỉ được cập nhật trạng thái nhiệm vụ được giao');
+    }
+  }
+  if (data.assigneeId && data.assigneeId !== userId) throw forbidden('Chỉ trưởng nhóm mới giao việc cho người khác');
+}
+
 async function updateTask(userId, groupId, taskId, data) {
   const { isLeader, group } = await membership(userId, groupId);
   const t = await groupTask(groupId, taskId);
-  const isCreator = t.userId === userId;
-  const isAssignee = t.assigneeId === userId;
-  const keys = Object.keys(data);
-  if (!isLeader) {
-    if (isAssignee && !isCreator && keys.some((k) => k !== 'status')) throw forbidden('Bạn chỉ được cập nhật trạng thái nhiệm vụ được giao');
-    if (!isAssignee && !isCreator) throw forbidden('Bạn không có quyền sửa nhiệm vụ này');
-    if ('assigneeId' in data && data.assigneeId && data.assigneeId !== userId) throw forbidden('Chỉ trưởng nhóm mới giao việc cho người khác');
-  }
+  assertCanUpdateTask(userId, isLeader, t, data);
   await checkAssignee(groupId, data.assigneeId);
-  const extra = {};
-  if (data.status && data.status !== t.status) extra.completedAt = data.status === 'DONE' ? new Date() : null;
-  if ('remindAt' in data) extra.reminderSentAt = null;
-  const updated = await prisma.task.update({ where: { id: taskId }, data: { ...data, ...extra }, include: TASK_INCLUDE });
-  if (data.status && data.status !== t.status) {
-    const label = { TODO: 'Cần làm', IN_PROGRESS: 'Đang làm', DONE: 'Hoàn thành' }[data.status];
-    await groupLog(userId, groupId, 'group.task_status', `Chuyển "${t.title}" sang ${label}`, { entityType: 'TASK', entityId: taskId });
+
+  const statusChanged = Boolean(data.status) && data.status !== t.status;
+  const changes = { ...data };
+  if (statusChanged) changes.completedAt = data.status === 'DONE' ? new Date() : null;
+  if ('remindAt' in data) changes.reminderSentAt = null; // đổi giờ nhắc => cho phép nhắc lại
+
+  const updated = await prisma.task.update({ where: { id: taskId }, data: changes, include: TASK_INCLUDE });
+
+  if (statusChanged) {
+    const summary = `Chuyển "${t.title}" sang ${TASK_STATUS_LABELS[data.status]}`;
+    await groupLog(userId, groupId, 'group.task_status', summary, { entityType: 'TASK', entityId: taskId });
   }
-  if (data.assigneeId && data.assigneeId !== t.assigneeId && data.assigneeId !== userId) {
-    await NotificationModel.notify(data.assigneeId, { type: 'task.assigned', title: `Bạn được giao "${updated.title}"`, body: `Nhóm ${group.name}`, link: `/groups/${groupId}?tab=tasks` });
-  }
+  const newlyAssignedToSomeoneElse = data.assigneeId && data.assigneeId !== t.assigneeId && data.assigneeId !== userId;
+  if (newlyAssignedToSomeoneElse) await notifyAssigned(data.assigneeId, updated.title, group);
   return updated;
 }
 
@@ -324,15 +435,24 @@ async function shareResource(userId, groupId, { type, fileId, noteId }) {
     if (!n) throw notFound('Chỉ chia sẻ được ghi chú của chính bạn');
     title = n.title || 'Ghi chú';
   }
+  const data = { groupId, type, sharedById: userId, fileId: null, noteId: null };
+  if (type === 'FILE') data.fileId = fileId;
+  else data.noteId = noteId;
+
+  let resource;
   try {
-    const r = await prisma.groupResource.create({ data: { groupId, type, fileId: type === 'FILE' ? fileId : null, noteId: type === 'NOTE' ? noteId : null, sharedById: userId } });
-    await groupLog(userId, groupId, 'group.share', `Chia sẻ ${type === 'FILE' ? 'tài liệu' : 'ghi chú'} "${title}"`, { entityType: type, entityId: fileId || noteId });
-    await NotificationModel.notify(await memberIds(groupId, userId), { type: 'group.activity', title: `Tài liệu mới trong "${group.name}"`, body: title, link: `/groups/${groupId}?tab=resources` });
-    return r;
+    resource = await prisma.groupResource.create({ data });
   } catch (e) {
+    // P2002 = vi phạm UNIQUE: mục này đã được chia sẻ trong nhóm
     if (e.code === 'P2002') throw conflict('Đã chia sẻ mục này trong nhóm');
     throw e;
   }
+
+  const kindLabel = type === 'FILE' ? 'tài liệu' : 'ghi chú';
+  await groupLog(userId, groupId, 'group.share', `Chia sẻ ${kindLabel} "${title}"`, { entityType: type, entityId: fileId || noteId });
+  const recipients = await memberIds(groupId, userId);
+  await notifyGroup(recipients, `Tài liệu mới trong "${group.name}"`, `/groups/${groupId}?tab=resources`, title);
+  return resource;
 }
 
 async function unshareResource(userId, groupId, resourceId) {
@@ -363,14 +483,29 @@ async function listComments(userId, groupId, { targetType, targetId }) {
 
 async function addComment(userId, groupId, { targetType, targetId, content }) {
   await assertCommentTarget(userId, groupId, targetType, targetId);
-  const c = await prisma.comment.create({ data: { userId, targetType, targetId, content }, include: { user: { select: { id: true, fullName: true, avatarPath: true } } } });
+  const c = await prisma.comment.create({
+    data: { userId, targetType, targetId, content },
+    include: { user: { select: { id: true, fullName: true, avatarPath: true } } },
+  });
   const group = await prisma.group.findUnique({ where: { id: groupId }, select: { name: true } });
-  let recipients = await memberIds(groupId, userId);
+
+  // Bình luận thảo luận chung => báo cả nhóm; bình luận nhiệm vụ => chỉ báo người tạo và người được giao
+  let recipients;
+  let tab;
   if (targetType === 'TASK') {
     const t = await groupTask(groupId, targetId);
     recipients = [t.userId, t.assigneeId].filter((id) => id && id !== userId);
+    tab = 'tasks';
+  } else {
+    recipients = await memberIds(groupId, userId);
+    tab = 'discussion';
   }
-  await NotificationModel.notify(recipients, { type: 'group.comment', title: `${c.user.fullName} bình luận trong "${group.name}"`, body: content.slice(0, 120), link: `/groups/${groupId}?tab=${targetType === 'TASK' ? 'tasks' : 'discussion'}` });
+  await NotificationModel.notify(recipients, {
+    type: 'group.comment',
+    title: `${c.user.fullName} bình luận trong "${group.name}"`,
+    body: content.slice(0, 120),
+    link: `/groups/${groupId}?tab=${tab}`,
+  });
   await groupLog(userId, groupId, 'group.comment', `${c.user.fullName} đã bình luận`);
   return c;
 }
@@ -389,10 +524,14 @@ async function deleteComment(userId, groupId, commentId) {
 async function activityLog(userId, groupId, { page, pageSize }) {
   await membership(userId, groupId);
   const where = { groupId };
-  const [items, total] = await Promise.all([
-    prisma.activityLog.findMany({ where, include: { user: { select: { id: true, fullName: true } } }, orderBy: { createdAt: 'desc' }, skip: (page - 1) * pageSize, take: pageSize }),
-    prisma.activityLog.count({ where }),
-  ]);
+  const items = await prisma.activityLog.findMany({
+    where,
+    include: { user: { select: { id: true, fullName: true } } },
+    orderBy: { createdAt: 'desc' },
+    skip: (page - 1) * pageSize, // phân trang: bỏ qua các trang trước
+    take: pageSize,
+  });
+  const total = await prisma.activityLog.count({ where });
   return { items, total, page, pageSize };
 }
 
@@ -405,24 +544,57 @@ async function aiPlan(userId, groupId, { goal }) {
   ]);
   const { data } = await AiModel.completeJson(userId, 'group.plan', {
     system: aiPrompts.GROUP_PLAN,
-    messages: [
-      {
-        role: 'user',
-        content: `Nhóm: ${group.name}\nMô tả: ${group.description || '(không có)'}\nMục tiêu/yêu cầu: ${goal}\nThành viên: ${members.map((m) => `#${m.user.id} ${m.user.fullName} (${m.role})`).join(', ')}\nNhiệm vụ hiện có:\n${tasks.map((t) => `- ${t.title} [${t.status}]${t.assigneeId ? ` giao #${t.assigneeId}` : ''}`).join('\n') || '(chưa có)'}`,
-      },
-    ],
+    messages: [{ role: 'user', content: groupPlanPrompt(group, goal, members, tasks) }],
   });
-  const valid = new Set(members.map((m) => m.user.id));
-  const suggested = (Array.isArray(data?.tasks) ? data.tasks : [])
-    .filter((t) => t?.title)
-    .slice(0, 15)
-    .map((t) => ({
-      title: String(t.title).slice(0, 255),
-      description: t.description ? String(t.description).slice(0, 3000) : null,
-      assigneeId: valid.has(Number(t.assigneeId)) ? Number(t.assigneeId) : null,
-      dueInDays: Number.isFinite(Number(t.dueInDays)) ? Math.max(0, Math.min(365, Number(t.dueInDays))) : null,
-    }));
-  return { plan: data?.plan ? String(data.plan) : '', tasks: suggested, note: 'Đây là đề xuất – trưởng nhóm chọn nhiệm vụ muốn tạo rồi xác nhận.' };
+
+  // Không tin dữ liệu AI trả về: chỉ giữ tối đa 15 việc có tiêu đề, người được giao phải là thành viên thật
+  const memberIdSet = new Set(members.map((m) => m.user.id));
+  const rawTasks = Array.isArray(data?.tasks) ? data.tasks : [];
+  const suggested = [];
+  for (const raw of rawTasks) {
+    if (suggested.length >= 15) break;
+    if (!raw?.title) continue;
+    suggested.push(sanitizeSuggestedTask(raw, memberIdSet));
+  }
+  return {
+    plan: data?.plan ? String(data.plan) : '',
+    tasks: suggested,
+    note: 'Đây là đề xuất – trưởng nhóm chọn nhiệm vụ muốn tạo rồi xác nhận.',
+  };
+}
+
+/** Nội dung gửi AI để lập kế hoạch: thông tin nhóm, thành viên (kèm id) và nhiệm vụ hiện có. */
+function groupPlanPrompt(group, goal, members, tasks) {
+  const memberLines = [];
+  for (const m of members) memberLines.push(`#${m.user.id} ${m.user.fullName} (${m.role})`);
+
+  const taskLines = [];
+  for (const t of tasks) {
+    let line = `- ${t.title} [${t.status}]`;
+    if (t.assigneeId) line += ` giao #${t.assigneeId}`;
+    taskLines.push(line);
+  }
+
+  return [
+    `Nhóm: ${group.name}`,
+    `Mô tả: ${group.description || '(không có)'}`,
+    `Mục tiêu/yêu cầu: ${goal}`,
+    `Thành viên: ${memberLines.join(', ')}`,
+    'Nhiệm vụ hiện có:',
+    taskLines.join('\n') || '(chưa có)',
+  ].join('\n');
+}
+
+/** Cắt độ dài, kiểm tra người được giao và giới hạn số ngày (0–365) cho một việc AI đề xuất. */
+function sanitizeSuggestedTask(raw, memberIdSet) {
+  const assigneeId = Number(raw.assigneeId);
+  const dueInDays = Number(raw.dueInDays);
+  return {
+    title: String(raw.title).slice(0, 255),
+    description: raw.description ? String(raw.description).slice(0, 3000) : null,
+    assigneeId: memberIdSet.has(assigneeId) ? assigneeId : null,
+    dueInDays: Number.isFinite(dueInDays) ? Math.max(0, Math.min(365, dueInDays)) : null,
+  };
 }
 
 async function aiProgress(userId, groupId) {
@@ -432,16 +604,19 @@ async function aiProgress(userId, groupId) {
     include: { assignee: { select: { fullName: true } } },
     take: 80,
   });
+  const lines = [];
+  for (const t of tasks) {
+    let line = `- ${t.title} [${t.status}] `;
+    line += t.assignee ? `– ${t.assignee.fullName}` : '– chưa giao';
+    if (t.dueAt) line += ` – hạn ${t.dueAt.toISOString().slice(0, 10)}`;
+    lines.push(line);
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const content = `Nhóm "${group.name}". Hôm nay: ${today}\n${lines.join('\n') || '(chưa có nhiệm vụ)'}`;
+
   const r = await AiModel.complete(userId, 'group.progress', {
     system: aiPrompts.PROGRESS,
-    messages: [
-      {
-        role: 'user',
-        content: `Nhóm "${group.name}". Hôm nay: ${new Date().toISOString().slice(0, 10)}\n${tasks
-          .map((t) => `- ${t.title} [${t.status}] ${t.assignee ? `– ${t.assignee.fullName}` : '– chưa giao'}${t.dueAt ? ` – hạn ${t.dueAt.toISOString().slice(0, 10)}` : ''}`)
-          .join('\n') || '(chưa có nhiệm vụ)'}`,
-      },
-    ],
+    messages: [{ role: 'user', content }],
   });
   return { content: r.text };
 }

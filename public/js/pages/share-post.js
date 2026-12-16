@@ -77,6 +77,8 @@ export function mount(container, { params }) {
         h('h1', { class: 'mb-8' }, p.title),
         h('div', { class: 'row mb-16' }, avatar(p.author), h('div', { class: 'grow' }, h('div', { class: 'bold small' }, p.author.fullName), h('div', { class: 'tiny muted' }, [p.author.university, fmtDateTime(p.createdAt), `${p.viewCount} lượt xem`].filter(Boolean).join(' · '))), bookmarkBtn, p.canEdit ? btn('Sửa', { icon: 'edit', size: 'sm', onClick: () => navigate(`/share/${id}/edit`) }) : null, p.canEdit || p.canModerate ? btn('', { icon: 'trash', size: 'sm', title: 'Xóa', onClick: remove }) : null, !p.canEdit ? btn(p.reported ? 'Đã báo cáo' : 'Báo cáo', { icon: 'flag', size: 'sm', variant: 'ghost', disabled: p.reported, onClick: () => reportDialog('POST', id) }) : null),
         renderMarkdown(p.content),
+        quizCard(),
+        p.fileUnavailable ? h('div', { class: 'alert warning mt-16' }, icon('alert'), h('div', { class: 'small' }, 'Tài liệu đính kèm không còn được chia sẻ (người đăng đã xóa hoặc chuyển vào Thùng rác).')) : null,
         p.file ? h('div', { class: 'attach-card mt-16' }, icon('file-text'), h('div', { class: 'grow' }, h('div', { class: 'bold small' }, p.file.originalName), h('div', { class: 'tiny muted' }, `${p.file.extension.toUpperCase()} · ${fileSize(p.file.size)}${p.license ? ` · Giấy phép: ${p.license}` : ''}`)), btn('Tải xuống', { icon: 'download', size: 'sm', variant: 'primary', onClick: () => download(`/drive/files/${p.file.id}/download`, p.file.originalName).catch(showError) })) : null,
         p.note ? h('a', { class: 'attach-card mt-16', href: `/notes/${p.note.id}` }, h('span', { style: { fontSize: '20px' } }, p.note.icon || '📄'), h('div', { class: 'grow' }, h('div', { class: 'bold small' }, p.note.title || 'Ghi chú'), h('div', { class: 'tiny muted' }, 'Ghi chú UniNote (chỉ đọc)')), icon('external')) : null,
         p.externalUrl ? h('a', { class: 'attach-card mt-16', href: p.externalUrl, target: '_blank', rel: 'noopener noreferrer' }, icon('link'), h('div', { class: 'grow truncate small' }, p.externalUrl), icon('external')) : null,
@@ -86,6 +88,67 @@ export function mount(container, { params }) {
       h('div', { class: 'card card-pad mt-16' }, h('h3', { class: 'mb-16' }, `Bình luận (${p.commentCount})`), commentsBox, p.status === 'PUBLISHED' ? commentForm() : null)
     );
     loadComments(commentsBox);
+  }
+
+  /** Thẻ bộ câu hỏi: chỉ có tiêu đề, số câu, chủ đề – câu hỏi và đáp án không được gửi về trình duyệt ở đây. */
+  function quizCard() {
+    if (p.quizUnavailable) {
+      return h('div', { class: 'alert warning mt-16' }, icon('alert'), h('div', { class: 'small' }, 'Bộ câu hỏi gốc không còn được chia sẻ (người đăng đã xóa hoặc chuyển vào Thùng rác).'));
+    }
+    if (!p.quizSet) return null;
+    const quiz = p.quizSet;
+    const details = [`${quiz.questionCount} câu`];
+    if (quiz.topics.length) details.push(`Chủ đề: ${quiz.topics.slice(0, 6).join(', ')}${quiz.topics.length > 6 ? '…' : ''}`);
+    return h(
+      'div',
+      { class: 'attach-card mt-16' },
+      icon('quiz'),
+      h('div', { class: 'grow' }, h('div', { class: 'bold small' }, quiz.title), h('div', { class: 'tiny muted' }, details.join(' · ')), h('div', { class: 'tiny muted' }, 'Đáp án chỉ hiện sau khi bạn nộp bài. Kết quả làm bài chỉ mình bạn xem được.')),
+      p.canPlayQuiz ? btn('Làm bài', { icon: 'play', size: 'sm', variant: 'primary', onClick: () => startQuizDialog(quiz) }) : null
+    );
+  }
+
+  /** Bắt đầu làm bộ câu hỏi được chia sẻ – dùng lại API làm bài của UniQuiz. */
+  function startQuizDialog(quiz) {
+    const mode = select(
+      [
+        { value: 'QUICK', label: 'Quick Quiz – ngẫu nhiên vài câu, chấm khi nộp' },
+        { value: 'PRACTICE', label: 'Luyện tập – xem đáp án ngay sau mỗi câu đã trả lời' },
+        { value: 'MOCK', label: 'Thi thử – có giới hạn thời gian' },
+      ],
+      'QUICK'
+    );
+    const count = h('input', { class: 'input', type: 'number', min: 1, max: quiz.questionCount, value: Math.min(10, quiz.questionCount) });
+    const minutes = h('input', { class: 'input', type: 'number', min: 1, max: 300, value: Math.max(5, Math.round(quiz.questionCount * 1.5)) });
+    const topic = select([{ value: '', label: 'Tất cả chủ đề' }, ...quiz.topics.map((t) => ({ value: t, label: t }))], '');
+    const timeField = field('Thời gian (phút)', minutes);
+    const sync = () => (timeField.hidden = mode.value !== 'MOCK');
+    mode.addEventListener('change', sync);
+    sync();
+    modal({
+      title: `Làm bài: ${quiz.title}`,
+      icon: 'play',
+      body: [field('Chế độ', mode), h('div', { class: 'form-grid' }, field('Số câu', count), timeField, field('Chủ đề', topic))],
+      footer: (close) => [
+        btn('Hủy', { onClick: () => close() }),
+        btn('Bắt đầu', {
+          icon: 'play',
+          variant: 'primary',
+          onClick: async (e) =>
+            withLoading(e.currentTarget, async () => {
+              try {
+                const body = { mode: mode.value, count: Number(count.value) || undefined, topic: topic.value || undefined, shuffle: true };
+                if (mode.value === 'MOCK') body.timeLimitMin = Number(minutes.value);
+                const r = await api.post(`/quiz/sets/${quiz.id}/attempts`, body);
+                close();
+                navigate(`/quiz/attempt/${r.attempt.id}`);
+              } catch (err) {
+                showError(err);
+              }
+            }),
+        }),
+      ],
+    });
   }
 
   function commentForm() {
@@ -138,7 +201,8 @@ export function mount(container, { params }) {
   }
 
   async function remove() {
-    if (!(await confirmDialog({ title: 'Xóa bài viết?', message: 'Bài viết sẽ bị xóa khỏi UniShare.', danger: true, confirmText: 'Xóa' }))) return;
+    const keepText = p.authorId === me.id ? ' Tài liệu và bộ câu hỏi gốc trong UniDrive/UniQuiz của bạn vẫn được giữ nguyên.' : '';
+    if (!(await confirmDialog({ title: 'Gỡ bài viết?', message: `Bài viết sẽ bị gỡ khỏi UniShare.${keepText}`, danger: true, confirmText: 'Gỡ bài' }))) return;
     try {
       await api.del(`/community/posts/${id}`);
       toast('Đã xóa bài viết');

@@ -119,4 +119,15 @@ async function revokeSession(userId, id, currentSid) {
   ]);
 }
 
-export const AuthModel = { hashPassword, revokeAllSessions, register,verifyCredentials, recordSession, touchSession, forgetSession, changePassword, listSessions, revokeSession };
+export const AuthModel = {
+  hashPassword,
+  revokeAllSessions,
+  register,
+  verifyCredentials,
+  recordSession,
+  touchSession,
+  forgetSession,
+  changePassword,
+  listSessions,
+  revokeSession,
+};

@@ -1,12 +1,40 @@
 import { h, icon, btn, debounce } from '../core/dom.js';
 import { api } from '../core/api.js';
-import { navigate, query } from '../core/router.js';
+import { navigate, query, setQuery } from '../core/router.js';
 import { store } from '../core/store.js';
 import { toast, showError, modal, emptyState, errorState, skeletonCards, select, field, withLoading } from '../core/ui.js';
 import { relativeTime, fmtDate } from '../core/format.js';
 import { questionPreview } from './quiz-set.js';
+import { openReviewDialog } from './study-review.js';
+import { sourceHref } from './drive.js';
 
 export const TYPE_LABELS = { SINGLE: 'Một đáp án', MULTIPLE: 'Nhiều đáp án', TRUE_FALSE: 'Đúng/Sai', SHORT: 'Trả lời ngắn' };
+
+// Mức độ chính xác của đoạn đối chiếu khi trả lời sai (server quyết định, xem quizModel.wrongAnswerSource)
+const SOURCE_LEVELS = { question: { label: 'Đúng câu hỏi', tone: 'success' }, topic: { label: 'Theo chủ đề', tone: 'warning' } };
+
+/** Đoạn tài liệu để đối chiếu câu trả lời sai. level 'none' => chỉ hiện lý do. */
+export function questionSourceBox(source) {
+  if (!source) return null;
+  if (source.level === 'none') return h('div', { class: 'tiny muted mt-8' }, icon('info', { size: 12 }), ` ${source.note}`);
+  const level = SOURCE_LEVELS[source.level];
+  const where = [source.page ? `trang ${source.page}` : null, Number.isInteger(source.chunkIndex) ? `đoạn ${source.chunkIndex + 1}` : null].filter(Boolean).join(' · ');
+  const href = sourceHref({ fileId: source.fileId, pageNumber: source.page, chunkIndex: source.chunkIndex });
+  return h(
+    'div',
+    { class: 'source-item mt-8' },
+    h('div', { class: 'row small' }, h('span', { class: `badge ${level.tone}` }, level.label), h('a', { href, class: 'bold truncate', title: 'Mở tài liệu tại đoạn này' }, source.fileName), h('span', { class: 'tiny muted' }, where)),
+    h('div', { class: 'tiny muted' }, source.note),
+    source.excerpt ? h('div', { class: 'tiny muted' }, `“${source.excerpt.slice(0, 300)}…”`) : null
+  );
+}
+
+/** Nguồn server dò được cho câu AI vừa sinh (xem trước, chưa lưu). */
+function generatedSourceLine(source) {
+  if (!source) return h('div', { class: 'tiny muted mt-8' }, icon('info', { size: 12 }), ' Chưa tìm thấy đoạn nguồn trong tài liệu cho câu này – khi làm sai sẽ chỉ gợi ý theo chủ đề (nếu có).');
+  const where = [source.page ? `trang ${source.page}` : null, `đoạn ${source.chunkIndex + 1}`].filter(Boolean).join(' · ');
+  return h('div', { class: 'tiny muted mt-8' }, icon('book', { size: 12 }), ` Nguồn dò theo từ khóa: ${where} – “${source.excerpt.slice(0, 140)}…”`);
+}
 export const DIFF_LABELS = { EASY: 'Dễ', MEDIUM: 'Trung bình', HARD: 'Khó' };
 
 export function mount(container) {
@@ -22,7 +50,7 @@ export function mount(container) {
       'div',
       { class: 'page-header' },
       h('div', { class: 'titles' }, h('h1', {}, 'UniQuiz'), h('p', {}, 'Tạo câu hỏi, luyện tập (Quick Quiz, Practice, Mock Test, Flashcards) và theo dõi chủ đề còn yếu.')),
-      h('div', { class: 'actions' }, btn('Sinh câu hỏi bằng AI', { icon: 'sparkles', variant: 'soft', onClick: () => generateDialog() }), btn('Bộ câu hỏi mới', { icon: 'plus', variant: 'primary', onClick: () => createDialog() }))
+      h('div', { class: 'actions' }, h('a', { class: 'btn', href: '/progress' }, icon('award'), 'Tiến bộ học tập'), btn('Sinh câu hỏi bằng AI', { icon: 'sparkles', variant: 'soft', onClick: () => generateDialog() }), btn('Bộ câu hỏi mới', { icon: 'plus', variant: 'primary', onClick: () => createDialog() }))
     ),
     statsEl,
     h('div', { class: 'toolbar mt-16' }, h('div', { class: 'input-icon' }, icon('search'), searchInput)),
@@ -31,25 +59,54 @@ export function mount(container) {
 
   async function loadStats() {
     try {
-      const s = await api.get('/quiz/stats');
+      const [s, review] = await Promise.all([api.get('/quiz/stats'), api.get('/study/review-suggestions').catch(() => null)]);
       if (!s.totalAttempts) return statsEl.replaceChildren();
-      statsEl.replaceChildren(
+      const parts = [
         h(
           'div',
           { class: 'grid cols-4' },
           statCard('award', s.averageScore ?? '—', 'Điểm trung bình (thang 10)', '#10b981'),
           statCard('trending-up', s.bestScore ?? '—', 'Điểm cao nhất', '#2563eb'),
           statCard('check-circle', s.totalAttempts, 'Lượt làm bài', '#0ea5e9'),
-          statCard('target', s.weakTopics.length, 'Chủ đề cần ôn', '#ef4444')
+          statCard('target', review ? review.suggestions.length : '—', 'Chủ đề cần ôn', '#ef4444')
         ),
-        s.weakTopics.length
-          ? h('div', { class: 'card card-pad mt-16' }, h('div', { class: 'section-title' }, icon('target', { size: 14 }), 'Chủ đề còn yếu (tỉ lệ đúng < 60%)'), h('div', { class: 'row wrap' }, s.weakTopics.map((t) => h('span', { class: 'badge danger' }, `${t.key}: ${t.accuracy}% (${t.correct}/${t.total})`))))
-          : null,
-        s.trend.length > 1 ? h('div', { class: 'card card-pad mt-16' }, h('div', { class: 'section-title' }, 'Xu hướng điểm gần đây'), trendChart(s.trend)) : null
-      );
+        review ? reviewPanel(review) : null,
+        s.trend.length > 1 ? h('div', { class: 'card card-pad mt-16' }, h('div', { class: 'section-title' }, 'Xu hướng điểm gần đây'), trendChart(s.trend)) : null,
+      ];
+      statsEl.replaceChildren(...parts.filter(Boolean)); // replaceChildren sẽ in chữ "null" nếu truyền null
     } catch {
       /* ignore */
     }
+  }
+
+  /** Chủ đề cần ôn (tính theo lần làm gần nhất, từng bộ câu hỏi) kèm nút luyện tập / tạo task ôn */
+  function reviewPanel({ suggestions, notEnoughData, untagged, rules }) {
+    const open = (e, options) => withLoading(e.currentTarget, () => openReviewDialog({ ...options, onDone: loadStats }));
+    const rows = suggestions.map((s) =>
+      h(
+        'div',
+        { class: 'list-item', style: { cursor: 'default' } },
+        h(
+          'div',
+          { class: 'grow', style: { minWidth: 0 } },
+          h('div', { class: 'small bold truncate' }, s.topic, h('span', { class: 'muted' }, ` · ${s.quizSet.title}`)),
+          h('div', { class: 'tiny muted' }, [`Đúng ${s.recent.correct}/${s.recent.total} câu ở lần làm gần nhất (${s.recent.accuracy}%)`, s.sourceFile ? `Nguồn: ${s.sourceFile.originalName}` : null].filter(Boolean).join(' · '))
+        ),
+        btn('', { size: 'sm', variant: 'ghost', icon: 'play', title: `Luyện tập "${s.topic}"`, onClick: () => navigate(`/quiz/${s.quizSet.id}?practice=${encodeURIComponent(s.topic)}`) }),
+        s.openTask ? h('a', { class: 'badge info', href: `/tasks?open=${s.openTask.id}` }, 'Đã có task ôn') : btn('Tạo task ôn', { size: 'sm', variant: 'soft', icon: 'plus', onClick: (e) => open(e, { setId: s.quizSet.id, topic: s.topic }) })
+      )
+    );
+    const withoutTask = suggestions.filter((s) => !s.openTask).length;
+    return h(
+      'div',
+      { class: 'card card-pad mt-16' },
+      h('div', { class: 'section-title' }, icon('target', { size: 14 }), 'Chủ đề cần ôn (theo lần làm gần nhất)'),
+      h('p', { class: 'tiny muted' }, rules.weakRule),
+      rows.length ? h('div', { class: 'list' }, rows) : h('p', { class: 'small muted' }, 'Chưa có chủ đề nào cần ôn.'),
+      withoutTask > 1 ? h('div', { class: 'mt-8' }, btn(`Tạo task ôn cho ${withoutTask} chủ đề`, { size: 'sm', variant: 'soft', icon: 'plus', onClick: (e) => open(e, {}) })) : null,
+      notEnoughData.length ? h('p', { class: 'tiny muted mt-8' }, `Chưa đủ dữ liệu để kết luận: ${notEnoughData.map((x) => `${x.topic} (${x.answers} câu)`).join(', ')}`) : null,
+      untagged.map((x) => h('p', { class: 'tiny muted mt-8' }, `Bộ "${x.quizSet.title}" có ${x.questions} câu chưa gắn chủ đề – không được tính vào thống kê. `, h('a', { href: `/quiz/${x.quizSet.id}?edit=1` }, 'Gắn chủ đề')))
+    );
   }
 
   async function load() {
@@ -166,10 +223,13 @@ export function mount(container) {
     function showGenerated(r) {
       if (!r.questions.length) return out.replaceChildren(h('div', { class: 'alert warning mt-16' }, icon('alert'), 'AI không tạo được câu hỏi hợp lệ. Hãy thử lại hoặc đổi chủ đề.'));
       const items = r.questions.map((qq) => ({ qq, cb: h('input', { type: 'checkbox', checked: true }) }));
+      const untagged = r.questions.filter((qq) => !String(qq.topic || '').trim()).length;
       out.replaceChildren(
         h('div', { class: 'section-title mt-16' }, `Xem trước ${r.questions.length} câu${r.discarded ? ` (loại ${r.discarded} câu không hợp lệ)` : ''}`),
         h('p', { class: 'small muted mb-8' }, r.note),
-        ...items.map(({ qq, cb }, i) => h('div', { class: 'card card-pad mb-8 row', style: { alignItems: 'flex-start' } }, cb, h('div', { class: 'grow' }, questionPreview(qq, i)))),
+        // Câu thiếu chủ đề không được tính khi thống kê chủ đề cần ôn
+        ...(untagged ? [h('div', { class: 'alert warning mb-8' }, icon('alert'), `${untagged} câu chưa có chủ đề – sau khi lưu, hãy gắn chủ đề để UniVerse biết chủ đề nào cần ôn.`)] : []),
+        ...items.map(({ qq, cb }, i) => h('div', { class: 'card card-pad mb-8 row', style: { alignItems: 'flex-start' } }, cb, h('div', { class: 'grow' }, questionPreview(qq, i), generatedSourceLine(qq.source)))),
         btn('Lưu các câu đã chọn', {
           icon: 'check',
           variant: 'primary',
@@ -195,6 +255,11 @@ export function mount(container) {
   load();
   if (q.new) createDialog();
   if (q.generate) generateDialog(q.generate);
+  // Từ Dashboard "Việc nên học tiếp": /quiz?review=1&set=ID&topic=...
+  if (q.review) {
+    setQuery({ review: null, set: null, topic: null });
+    openReviewDialog({ setId: Number(q.set) || undefined, topic: q.topic, onDone: loadStats });
+  }
 }
 
 function statCard(ic, value, label, color) {

@@ -46,7 +46,11 @@ export function validateQuestion(q) {
       return null;
     case 'MULTIPLE':
       if (ids.length < 2) return 'Câu nhiều đáp án cần ít nhất 2 lựa chọn';
-      if (!Array.isArray(q.correctAnswer) || q.correctAnswer.length < 1 || !q.correctAnswer.every((a) => ids.includes(a))) return 'Đáp án đúng không hợp lệ';
+      if (!Array.isArray(q.correctAnswer) || q.correctAnswer.length < 1) return 'Đáp án đúng không hợp lệ';
+      // Mọi đáp án đúng phải là mã của một lựa chọn có thật
+      for (const answer of q.correctAnswer) {
+        if (!ids.includes(answer)) return 'Đáp án đúng không hợp lệ';
+      }
       return null;
     case 'TRUE_FALSE':
       return typeof q.correctAnswer === 'boolean' ? null : 'Chưa chọn Đúng/Sai';
@@ -55,6 +59,31 @@ export function validateQuestion(q) {
     default:
       return 'Loại câu hỏi không hợp lệ';
   }
+}
+
+/** Luôn trả về mảng: AI có lúc trả một giá trị đơn thay vì mảng. */
+function toArray(value) {
+  return Array.isArray(value) ? value : [value];
+}
+
+/** Lựa chọn của câu trắc nghiệm (tối đa 8). Thiếu mã lựa chọn => đặt a, b, c... theo thứ tự. */
+function sanitizeOptions(rawOptions) {
+  const list = Array.isArray(rawOptions) ? rawOptions : [];
+  const options = [];
+  for (const [index, option] of list.slice(0, 8).entries()) {
+    const defaultId = String.fromCharCode(97 + index); // 97 = 'a'
+    options.push({
+      id: String(option?.id ?? defaultId).slice(0, 4),
+      text: String(option?.text ?? option ?? '').slice(0, 1000), // AI có thể trả chuỗi thay vì { id, text }
+    });
+  }
+  return options;
+}
+
+/** Đáp án đúng của câu trắc nghiệm: SINGLE là một mã (chuỗi), MULTIPLE là mảng mã. */
+function sanitizeChoiceAnswer(type, rawAnswer) {
+  if (type === 'SINGLE') return String(Array.isArray(rawAnswer) ? rawAnswer[0] : rawAnswer);
+  return toArray(rawAnswer).map(String);
 }
 
 /** Chuẩn hóa câu hỏi do AI sinh ra; trả về null nếu không dùng được. */
@@ -72,12 +101,20 @@ export function sanitizeGenerated(raw) {
     correctAnswer: null,
   };
   if (type === 'SINGLE' || type === 'MULTIPLE') {
-    q.options = (Array.isArray(raw.options) ? raw.options : []).slice(0, 8).map((o, i) => ({ id: String(o?.id ?? String.fromCharCode(97 + i)).slice(0, 4), text: String(o?.text ?? o ?? '').slice(0, 1000) }));
-    q.correctAnswer = type === 'SINGLE' ? String(Array.isArray(raw.correctAnswer) ? raw.correctAnswer[0] : raw.correctAnswer) : (Array.isArray(raw.correctAnswer) ? raw.correctAnswer : [raw.correctAnswer]).map(String);
+    q.options = sanitizeOptions(raw.options);
+    q.correctAnswer = sanitizeChoiceAnswer(type, raw.correctAnswer);
   } else if (type === 'TRUE_FALSE') {
     q.correctAnswer = raw.correctAnswer === true || String(raw.correctAnswer).toLowerCase() === 'true';
   } else {
-    q.correctAnswer = (Array.isArray(raw.correctAnswer) ? raw.correctAnswer : [raw.correctAnswer]).map((a) => String(a).slice(0, 300)).filter(Boolean);
+    // Câu điền ngắn: danh sách các đáp án chấp nhận được, bỏ đáp án rỗng
+    const accepted = [];
+    for (const answer of toArray(raw.correctAnswer)) {
+      const text = String(answer).slice(0, 300);
+      if (text) accepted.push(text);
+    }
+    q.correctAnswer = accepted;
   }
-  return validateQuestion(q) ? null : q;
+  // Câu vẫn sai định dạng sau khi chuẩn hóa => bỏ
+  if (validateQuestion(q)) return null;
+  return q;
 }

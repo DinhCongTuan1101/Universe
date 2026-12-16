@@ -25,12 +25,21 @@ export function listAdapters() {
   return ADAPTERS.map((a) => ({ id: a.id, name: a.name }));
 }
 
+/** Dòng đầu có nhiều dấu ';' hơn dấu ',' => file CSV dùng ';' (Excel bản tiếng Việt hay xuất như vậy). */
+function guessCsvDelimiter(text) {
+  const firstLine = text.split('\n')[0];
+  const semicolons = (firstLine.match(/;/g) || []).length;
+  const commas = (firstLine.match(/,/g) || []).length;
+  if (semicolons > commas) return ';';
+  return ',';
+}
+
 function loadWorkbook(buffer, originalName) {
   const type = detectFileType(buffer, originalName, ['xls', 'xlsx', 'csv', 'txt']);
   if (!type) throw badRequest('Chỉ hỗ trợ file .xls, .xlsx hoặc .csv (nội dung file không khớp định dạng).');
   if (type.ext === 'csv' || type.ext === 'txt') {
     let text = buffer.toString('utf8').replace(/^﻿/, '');
-    const delimiter = (text.split('\n')[0].match(/;/g) || []).length > (text.split('\n')[0].match(/,/g) || []).length ? ';' : ',';
+    const delimiter = guessCsvDelimiter(text);
     let records;
     try {
       records = parseCsv(text, { delimiter, relax_column_count: true, skip_empty_lines: false, bom: true });

@@ -510,6 +510,12 @@ model Task {
   reminderSentAt DateTime?
   completedAt    DateTime?
   sortOrder      Int        @default(0)
+  // Task ôn tập tạo từ kết quả UniQuiz: ôn chủ đề nào của bộ câu hỏi nào (null = task thường).
+  // Dùng để chống tạo trùng và theo dõi tiến bộ – không ghi vào mô tả vì người dùng sửa được.
+  quizSetId      Int?
+  reviewTopic    String?    @db.VarChar(120)
+  // Giờ bắt đầu phiên đã xếp vào lịch; dueAt là giờ kết thúc. null = task chỉ có hạn chót.
+  startAt        DateTime?
   createdAt      DateTime   @default(now())
   updatedAt      DateTime   @updatedAt
   deletedAt      DateTime?
@@ -521,12 +527,15 @@ model Task {
   subtasks     Task[]        @relation("Subtasks")
   subject      Subject?      @relation(fields: [subjectId], references: [id], onDelete: SetNull)
   classMeeting ClassMeeting? @relation(fields: [classMeetingId], references: [id], onDelete: SetNull)
+  quizSet      QuizSet?      @relation(fields: [quizSetId], references: [id], onDelete: SetNull)
 
   @@index([userId, deletedAt, status])
   @@index([groupId, deletedAt])
   @@index([assigneeId])
   @@index([dueAt])
   @@index([remindAt, reminderSentAt])
+  @@index([userId, quizSetId])
+  @@index([userId, startAt])
 }
 
 // ----------------------------- UNIAI -----------------------------
@@ -612,11 +621,13 @@ model QuizSet {
   updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?
 
-  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  subject    Subject?      @relation(fields: [subjectId], references: [id], onDelete: SetNull)
-  sourceFile DriveFile?    @relation(fields: [sourceFileId], references: [id], onDelete: SetNull)
-  questions  Question[]
-  attempts   QuizAttempt[]
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subject     Subject?      @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  sourceFile  DriveFile?    @relation(fields: [sourceFileId], references: [id], onDelete: SetNull)
+  questions   Question[]
+  attempts    QuizAttempt[]
+  reviewTasks Task[]
+  posts       Post[]
 
   @@index([userId, deletedAt])
 }
@@ -631,6 +642,11 @@ model Question {
   explanation   String?      @db.Text
   difficulty    Difficulty   @default(MEDIUM)
   topic         String?      @db.VarChar(120)
+  // Nguồn của câu hỏi trong tài liệu của bộ (QuizSet.sourceFileId). Do SERVER dò theo từ khóa, không lấy từ AI.
+  // Trang và đoạn trích được chép lại lúc lưu để vẫn đúng nếu tài liệu được xử lý lại.
+  sourceChunkIndex Int?
+  sourcePage       Int?
+  sourceExcerpt    String?   @db.VarChar(600)
   orderIndex    Int          @default(0)
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
@@ -782,6 +798,7 @@ enum PostType {
   NOTE
   OUTLINE
   RESOURCE
+  QUIZ // chia sẻ một bộ câu hỏi UniQuiz (người xem làm bài, không thấy đáp án trước khi làm)
 }
 
 enum PostStatus {
@@ -800,6 +817,8 @@ model Post {
   topic              String?    @db.VarChar(120)
   fileId             Int?
   noteId             Int?
+  // Bộ câu hỏi được chia sẻ (bài loại QUIZ). Gỡ bài KHÔNG xóa bộ câu hỏi; xóa bộ câu hỏi thì bài mất liên kết.
+  quizSetId          Int?
   externalUrl        String?    @db.VarChar(500)
   license            String?    @db.VarChar(60)
   copyrightConfirmed Boolean    @default(false)
@@ -816,10 +835,12 @@ model Post {
   author  User         @relation(fields: [authorId], references: [id], onDelete: Cascade)
   file    DriveFile?   @relation(fields: [fileId], references: [id], onDelete: SetNull)
   note    Note?        @relation(fields: [noteId], references: [id], onDelete: SetNull)
+  quizSet QuizSet?     @relation(fields: [quizSetId], references: [id], onDelete: SetNull)
   ratings PostRating[]
 
   @@index([status, deletedAt, createdAt])
   @@index([authorId])
+  @@index([quizSetId])
 }
 
 model PostRating {

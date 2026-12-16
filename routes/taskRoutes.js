@@ -13,6 +13,8 @@ import {
   deleteTask,
   suggestSubtasks,
   createSubtasks,
+  getScheduleSuggestions,
+  createWorkSessions,
 } from '../controllers/taskController.js';
 import { requireAuth } from '../middlewares/auth.js';
 import { aiLimiter } from '../middlewares/rateLimiters.js';
@@ -23,6 +25,8 @@ import {
   validateReorderTasks,
   validateUpdateTask,
   validateCreateSubtasks,
+  validateScheduleSuggestions,
+  validateCreateWorkSessions,
 } from '../middlewares/validators/taskValidator.js';
 
 const router = Router();
@@ -45,5 +49,8 @@ router.patch('/:id', validateUpdateTask, updateTask);
 router.delete('/:id', validateId, deleteTask);
 router.post('/:id/ai/breakdown', aiLimiter, validateId, suggestSubtasks);
 router.post('/:id/subtasks', validateCreateSubtasks, createSubtasks);
+// Xếp lịch làm: xem đề xuất (không lưu) → xác nhận các phiên đã chọn
+router.get('/:id/schedule-suggestions', validateScheduleSuggestions, getScheduleSuggestions);
+router.post('/:id/work-sessions', validateCreateWorkSessions, createWorkSessions);
 
 export default router;

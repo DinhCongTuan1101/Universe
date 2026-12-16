@@ -107,20 +107,38 @@ async function breadcrumb(userId, note) {
 async function getById(userId, id) {
   const n = await readableNote(userId, id);
   const canEdit = n.userId === userId;
-  const [children, favs] = await Promise.all([
-    prisma.note.findMany({ where: { parentId: id, deletedAt: null, userId: n.userId }, select: { id: true, title: true, icon: true }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] }),
-    LibraryModel.favoriteIds(userId, 'NOTE', [id]),
-  ]);
-  if (canEdit) await LibraryModel.touchRecent(userId, 'NOTE', id);
-  const { contentText, ...rest } = n;
-  return { ...rest, canEdit, favorite: favs.has(id), children, breadcrumb: canEdit ? await breadcrumb(userId, n) : [] };
+  const children = await prisma.note.findMany({
+    where: { parentId: id, deletedAt: null, userId: n.userId },
+    select: { id: true, title: true, icon: true },
+    orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+  });
+  const favs = await LibraryModel.favoriteIds(userId, 'NOTE', [id]);
+
+  // Ghi chú được chia sẻ qua nhóm: người xem không sửa được và không thấy cây thư mục của chủ sở hữu
+  let trail = [];
+  if (canEdit) {
+    await LibraryModel.touchRecent(userId, 'NOTE', id);
+    trail = await breadcrumb(userId, n);
+  }
+  const { contentText, ...rest } = n; // contentText chỉ dùng để tìm kiếm, không cần trả về
+  return { ...rest, canEdit, favorite: favs.has(id), children, breadcrumb: trail };
 }
 
 async function create(userId, { title, icon, parentId, subjectId, content }) {
   await checkParent(userId, parentId);
   await checkSubject(userId, subjectId);
   const c = content || EMPTY;
-  const n = await prisma.note.create({ data: { userId, title, icon: icon ?? null, parentId: parentId ?? null, subjectId: subjectId ?? null, content: c, contentText: plainText(c) } });
+  const n = await prisma.note.create({
+    data: {
+      userId,
+      title,
+      icon: icon ?? null,
+      parentId: parentId ?? null,
+      subjectId: subjectId ?? null,
+      content: c,
+      contentText: plainText(c), // bản chữ thuần để tìm kiếm
+    },
+  });
   await ActivityModel.log(userId, 'note.create', `Tạo ghi chú "${title || 'Không tiêu đề'}"`, { entityType: 'NOTE', entityId: n.id });
   return getById(userId, n.id);
 }
@@ -215,13 +233,19 @@ async function aiAction(userId, id, { action, text, count = 8 }) {
     return { action, questions: Array.isArray(data?.questions) ? data.questions : [], note: 'Xem lại và chỉnh sửa trước khi lưu thành bộ câu hỏi.' };
   }
   if (action === 'flashcards') {
-    const { data } = await AiModel.completeJson(userId, 'note.flashcards', { system: aiPrompts.FLASHCARDS, messages: [{ role: 'user', content: `${label}:\n\n${source}` }] });
-    return { action, cards: Array.isArray(data?.cards) ? data.cards.filter((c) => c?.front && c?.back) : [] };
+    const { data } = await AiModel.completeJson(userId, 'note.flashcards', {
+      system: aiPrompts.FLASHCARDS,
+      messages: [{ role: 'user', content: `${label}:\n\n${source}` }],
+    });
+    // Bỏ thẻ AI trả về thiếu mặt trước hoặc mặt sau
+    const rawCards = Array.isArray(data?.cards) ? data.cards : [];
+    const cards = rawCards.filter((card) => card?.front && card?.back);
+    return { action, cards };
   }
   const spec = aiPrompts.TEXT_ACTIONS[action];
   const result = await AiModel.complete(userId, `note.${action}`, {
     system: aiPrompts.BASE,
-    messages: [{ role: 'user', content: `${spec.instruction}\n\n${text ? 'Đoạn được chọn' : label}:\n\n${source}` }],
+    messages: [{ role: 'user', content: `${spec.instruction}\n\n${text ? 'Đoạn được chọn' : label}:\n\n${source}` }], // có text = người dùng bôi đen một đoạn
   });
   return { action, title: spec.title, content: result.text };
 }

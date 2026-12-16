@@ -38,6 +38,11 @@ export const validateUpdateFile = validate({
 
 export const validateCopyFile = validate({ params: idParams, body: z.object({ folderId: optionalId }) });
 
+// GET /files/:id/chunks/:chunkIndex – chunkIndex bắt đầu từ 0
+export const validateFileChunk = validate({
+  params: z.object({ id, chunkIndex: z.coerce.number().int().min(0) }),
+});
+
 export const validateFileAi = validate({
   params: idParams,
   body: z.object({ action: z.enum(['summarize', 'keypoints', 'explain', 'classify']) }),

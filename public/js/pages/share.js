@@ -11,6 +11,7 @@ export const POST_TYPES = {
   NOTE: { label: 'Ghi chú', icon: 'note', color: '#0891b2' },
   OUTLINE: { label: 'Đề cương', icon: 'list', color: '#f59e0b' },
   RESOURCE: { label: 'Tài nguyên', icon: 'link', color: '#10b981' },
+  QUIZ: { label: 'Bộ câu hỏi', icon: 'quiz', color: '#7c3aed' },
 };
 
 export function mount(container) {
@@ -110,6 +111,7 @@ export function postCard(p) {
       p.subjectName ? h('span', { class: 'badge' }, p.subjectName) : null,
       p.topic ? h('span', { class: 'badge info' }, `#${p.topic}`) : null,
       p.file ? h('span', { class: 'badge' }, icon('file'), p.file.extension.toUpperCase()) : null,
+      p.quizSet ? h('span', { class: 'badge' }, icon('quiz'), 'Làm bài được') : null,
       h('div', { class: 'spacer' }),
       h('span', {}, icon('star', { size: 12 }), ` ${p.ratingAvg || '–'} (${p.ratingCount})`),
       h('span', {}, icon('message', { size: 12 }), ` ${p.commentCount}`),

@@ -11,6 +11,7 @@ import aiPrompts from '../utils/aiPrompts.js';
 import { RetrievalModel } from './retrievalModel.js';
 import { DriveModel } from './driveModel.js';
 import { NoteModel } from './noteModel.js';
+import { StudyModel } from './studyModel.js';
 import config from '../config/index.js';
 import { isCorrect, validateQuestion, sanitizeGenerated } from '../utils/quizGrading.js';
 import { notFound, badRequest, unprocessable } from '../utils/errors.js';
@@ -19,6 +20,41 @@ async function ownSet(userId, id) {
   const s = await prisma.quizSet.findFirst({ where: { id, userId, deletedAt: null } });
   if (!s) throw notFound('Không tìm thấy bộ câu hỏi');
   return s;
+}
+
+/**
+ * Bộ câu hỏi người dùng được LÀM BÀI: của chính mình, HOẶC đang được chia sẻ qua một bài UniShare công khai
+ * (bài PUBLISHED, chưa bị xóa) và bộ câu hỏi chưa vào Thùng rác.
+ * Chỉ cấp quyền làm bài – xem đáp án, sửa câu hỏi, flashcard vẫn dùng ownSet (chỉ chủ sở hữu).
+ */
+async function playableSet(userId, id) {
+  const s = await prisma.quizSet.findFirst({
+    where: {
+      id,
+      deletedAt: null,
+      OR: [{ userId }, { posts: { some: { type: 'QUIZ', status: 'PUBLISHED', deletedAt: null } } }],
+    },
+  });
+  if (!s) throw notFound('Không tìm thấy bộ câu hỏi hoặc bộ câu hỏi không còn được chia sẻ');
+  return s;
+}
+
+/** Thông tin công khai của bộ câu hỏi được chia sẻ – KHÔNG có câu hỏi, đáp án, giải thích hay tài liệu nguồn. */
+async function sharedSummary(setId) {
+  const s = await prisma.quizSet.findFirst({
+    where: { id: setId, deletedAt: null },
+    select: { id: true, title: true, description: true, chapter: true, _count: { select: { questions: true } } },
+  });
+  if (!s) return null;
+  const topicRows = await prisma.question.findMany({
+    where: { quizSetId: setId, topic: { not: null } },
+    select: { topic: true },
+    distinct: ['topic'],
+    take: 50,
+  });
+  const topics = [];
+  for (const row of topicRows) topics.push(row.topic);
+  return { id: s.id, title: s.title, description: s.description, chapter: s.chapter, questionCount: s._count.questions, topics };
 }
 
 function shuffle(arr) {
@@ -37,8 +73,12 @@ function publicQuestion(q) {
 
 // ------------------------------------------------------------------ Bộ câu hỏi
 async function listSets(userId, { search, subjectId }) {
+  const where = { userId, deletedAt: null };
+  if (subjectId) where.subjectId = subjectId;
+  if (search) where.OR = [{ title: { contains: search } }, { chapter: { contains: search } }];
+
   const rows = await prisma.quizSet.findMany({
-    where: { userId, deletedAt: null, ...(subjectId ? { subjectId } : {}), ...(search ? { OR: [{ title: { contains: search } }, { chapter: { contains: search } }] } : {}) },
+    where,
     include: {
       subject: { select: { id: true, name: true, color: true } },
       _count: { select: { questions: true, attempts: { where: { status: 'SUBMITTED' } } } },
@@ -46,7 +86,13 @@ async function listSets(userId, { search, subjectId }) {
     },
     orderBy: { updatedAt: 'desc' },
   });
-  return rows.map(({ attempts, ...r }) => ({ ...r, lastAttempt: attempts[0] || null }));
+  // attempts chỉ lấy 1 lượt nộp mới nhất => đổi tên thành lastAttempt cho frontend
+  const sets = [];
+  for (const row of rows) {
+    const { attempts, ...set } = row;
+    sets.push({ ...set, lastAttempt: attempts[0] || null });
+  }
+  return sets;
 }
 
 async function getSet(userId, id) {
@@ -70,23 +116,165 @@ async function checkSubject(userId, subjectId) {
 }
 
 function assertQuestions(questions) {
-  questions.forEach((q, i) => {
-    const e = validateQuestion(q);
-    if (e) throw unprocessable(`Câu ${i + 1}: ${e}`);
-  });
+  for (const [index, question] of questions.entries()) {
+    const error = validateQuestion(question);
+    if (error) throw unprocessable(`Câu ${index + 1}: ${error}`);
+  }
+}
+
+/**
+ * Đồng bộ danh sách câu hỏi khi sửa bộ: cập nhật câu có id, tạo câu mới, xóa câu bị bỏ.
+ * Không xóa rồi tạo lại toàn bộ để giữ lịch sử làm bài của các câu còn lại.
+ */
+async function syncQuestions(tx, setId, questions) {
+  const keepIds = [];
+  for (const question of questions) {
+    if (question.id) keepIds.push(question.id);
+  }
+  // notIn với mảng rỗng không hợp lệ => dùng [0] (không có id 0) để xóa hết câu cũ
+  await tx.question.deleteMany({ where: { quizSetId: setId, id: { notIn: keepIds.length ? keepIds : [0] } } });
+
+  for (const [index, question] of questions.entries()) {
+    const { id: questionId, ...fields } = question;
+    if (!questionId) {
+      await tx.question.create({ data: { ...fields, quizSetId: setId, orderIndex: index } });
+      continue;
+    }
+    // updateMany kèm quizSetId => không sửa được câu của bộ khác
+    const result = await tx.question.updateMany({ where: { id: questionId, quizSetId: setId }, data: { ...fields, orderIndex: index } });
+    if (!result.count) throw badRequest(`Câu hỏi #${questionId} không thuộc bộ này`);
+  }
+}
+
+// ------------------------------------------------------------------ Nguồn của câu hỏi trong tài liệu
+// Điểm từ khóa tối thiểu để coi một đoạn là nguồn của câu hỏi (thấp hơn => "chưa tìm thấy", không đoán)
+const QUESTION_SOURCE_MIN_SCORE = 1;
+const EXCERPT_LENGTH = 600;
+
+/** Các đoạn văn bản của tài liệu đã xử lý xong (rỗng nếu chưa xử lý / không có văn bản). */
+function documentChunks(fileId) {
+  const where = { document: { fileId, status: 'READY' } };
+  return prisma.documentChunk.findMany({ where, select: { chunkIndex: true, pageNumber: true, content: true }, orderBy: { chunkIndex: 'asc' }, take: 4000 });
+}
+
+/** Nội dung dùng để dò nguồn: câu hỏi + chữ của đáp án đúng (không dùng id "a", "b"...). */
+function questionSearchText(question) {
+  const parts = [question.content];
+  const answers = Array.isArray(question.correctAnswer) ? question.correctAnswer : [question.correctAnswer];
+  for (const answer of answers) {
+    if (typeof answer !== 'string') continue;
+    const option = question.options?.find((item) => item.id === answer);
+    parts.push(option ? option.text : answer);
+  }
+  return parts.join(' ');
+}
+
+/**
+ * Câu hỏi AI vừa sinh từ tài liệu => server tự dò đoạn khớp nhất theo từ khóa.
+ * Trang lấy từ đoạn văn bản thật, KHÔNG lấy số trang do AI đưa ra.
+ */
+async function matchQuestionSources(fileId, questions) {
+  const chunks = await documentChunks(fileId);
+  const result = [];
+  for (const question of questions) {
+    const best = RetrievalModel.bestChunk(questionSearchText(question), chunks, QUESTION_SOURCE_MIN_SCORE);
+    if (!best) {
+      result.push({ ...question, sourceChunkIndex: null, source: null });
+      continue;
+    }
+    const { chunkIndex, pageNumber, content } = best.chunk;
+    result.push({ ...question, sourceChunkIndex: chunkIndex, source: { chunkIndex, page: pageNumber, excerpt: content.slice(0, EXCERPT_LENGTH) } });
+  }
+  return result;
+}
+
+/** Cột nguồn lưu vào câu hỏi từ một đoạn tài liệu (null => câu không có nguồn). */
+function sourceColumns(chunk) {
+  return {
+    sourceChunkIndex: chunk ? chunk.chunkIndex : null,
+    sourcePage: chunk ? chunk.pageNumber : null,
+    sourceExcerpt: chunk ? chunk.content.slice(0, EXCERPT_LENGTH) : null,
+  };
+}
+
+/**
+ * Trước khi lưu: server tự xác minh nguồn theo NỘI DUNG CUỐI CÙNG của câu hỏi, không tin nguồn client gửi lên.
+ *  - Câu đã có (có id) và không đổi nội dung câu hỏi/đáp án đúng => giữ nguồn đang lưu.
+ *  - Câu mới hoặc đã sửa nội dung => dò lại đoạn khớp nhất; không đủ căn cứ => XÓA nguồn (không giữ nguồn cũ dẫn sai).
+ * Trang + đoạn trích chép từ database vào câu hỏi. Không có tài liệu nguồn => không có nguồn.
+ * existingById: câu hỏi đang lưu của bộ (khi sửa bộ).
+ */
+async function withVerifiedSources(fileId, questions, existingById = new Map()) {
+  let chunks = null; // chỉ đọc các đoạn tài liệu khi thật sự cần dò lại
+  const result = [];
+  for (const question of questions) {
+    const { sourcePage, sourceExcerpt, ...fields } = question;
+    const old = question.id ? existingById.get(question.id) : null;
+    if (old && questionSearchText(old) === questionSearchText(question)) {
+      result.push({ ...fields, sourceChunkIndex: old.sourceChunkIndex, sourcePage: old.sourcePage, sourceExcerpt: old.sourceExcerpt });
+      continue;
+    }
+    if (!fileId) {
+      result.push({ ...fields, ...sourceColumns(null) });
+      continue;
+    }
+    if (!chunks) chunks = await documentChunks(fileId);
+    const best = RetrievalModel.bestChunk(questionSearchText(question), chunks, QUESTION_SOURCE_MIN_SCORE);
+    result.push({ ...fields, ...sourceColumns(best?.chunk) });
+  }
+  return result;
+}
+
+async function readableSourceFile(userId, fileId) {
+  if (!fileId) return null;
+  try {
+    return await DriveModel.readableFile(userId, fileId);
+  } catch {
+    return null; // tài liệu đã xóa hoặc người làm bài (bộ được chia sẻ) không có quyền xem
+  }
+}
+
+/**
+ * Đoạn tài liệu để đối chiếu khi trả lời SAI, kèm mức độ chính xác trung thực:
+ *  - 'question': đoạn đã dò khớp với chính câu hỏi này;
+ *  - 'topic'   : câu chưa có nguồn riêng, chỉ là đoạn nhắc tới chủ đề của câu;
+ *  - 'none'    : không có đoạn nào để đối chiếu (kèm lý do).
+ * topicCache: tránh tìm lại cùng một chủ đề nhiều lần trong một bài.
+ */
+async function wrongAnswerSource(file, question, topicCache) {
+  if (!file) return { level: 'none', note: 'Không có tài liệu nguồn để đối chiếu cho câu này.' };
+  const base = { fileId: file.id, fileName: file.originalName };
+  if (question.sourceChunkIndex !== null && question.sourceChunkIndex !== undefined) {
+    return { ...base, level: 'question', chunkIndex: question.sourceChunkIndex, page: question.sourcePage, excerpt: question.sourceExcerpt, note: 'Đoạn tài liệu khớp với câu hỏi này (dò theo từ khóa khi tạo câu hỏi).' };
+  }
+  if (question.topic) {
+    if (!topicCache.has(question.topic)) topicCache.set(question.topic, (await StudyModel.findTopicPassages(file.id, question.topic))[0] || null);
+    const passage = topicCache.get(question.topic);
+    if (passage) {
+      return { ...base, level: 'topic', chunkIndex: passage.chunkIndex, page: passage.page, excerpt: passage.excerpt, note: `Câu này chưa có đoạn nguồn riêng – đây chỉ là đoạn nhắc tới chủ đề "${question.topic}".` };
+    }
+  }
+  return { ...base, level: 'none', note: 'Không tìm thấy đoạn tài liệu liên quan tới câu này.' };
+}
+
+/** Bỏ các cột nguồn khỏi câu hỏi trả về (chỉ hiện qua wrongAnswerSource khi người xem đọc được tài liệu). */
+function withoutSourceColumns(question) {
+  const { sourceChunkIndex, sourcePage, sourceExcerpt, ...rest } = question;
+  return rest;
 }
 
 async function createSet(userId, { questions = [], sourceFileId, subjectId, ...data }) {
   await checkSubject(userId, subjectId);
   if (sourceFileId) await DriveModel.readableFile(userId, sourceFileId);
   assertQuestions(questions);
+  const storedQuestions = await withVerifiedSources(sourceFileId, questions);
   const s = await prisma.quizSet.create({
     data: {
       ...data,
       userId,
       subjectId: subjectId ?? null,
       sourceFileId: sourceFileId ?? null,
-      questions: { create: questions.map((q, i) => ({ ...q, orderIndex: i })) },
+      questions: { create: storedQuestions.map((q, i) => ({ ...q, orderIndex: i })) },
     },
   });
   await ActivityModel.log(userId, 'quiz.create', `Tạo bộ câu hỏi "${s.title}" (${questions.length} câu)`, { entityType: 'QUIZ_SET', entityId: s.id });
@@ -94,28 +282,20 @@ async function createSet(userId, { questions = [], sourceFileId, subjectId, ...d
 }
 
 async function updateSet(userId, id, { questions, subjectId, ...data }) {
-  await ownSet(userId, id);
+  const set = await ownSet(userId, id);
   if (subjectId !== undefined) {
     await checkSubject(userId, subjectId);
     data.subjectId = subjectId;
   }
-  if (questions) assertQuestions(questions);
+  let storedQuestions = null;
+  if (questions) {
+    assertQuestions(questions);
+    const existing = await prisma.question.findMany({ where: { quizSetId: id } });
+    storedQuestions = await withVerifiedSources(set.sourceFileId, questions, new Map(existing.map((q) => [q.id, q])));
+  }
   await prisma.$transaction(async (tx) => {
     await tx.quizSet.update({ where: { id }, data });
-    if (questions) {
-      // Cập nhật câu có id, tạo câu mới, xóa câu bị bỏ (giữ lịch sử làm bài của câu còn lại)
-      const keep = questions.filter((q) => q.id).map((q) => q.id);
-      await tx.question.deleteMany({ where: { quizSetId: id, id: { notIn: keep.length ? keep : [0] } } });
-      for (const [i, q] of questions.entries()) {
-        const { id: qid, ...fields } = q;
-        if (qid) {
-          const r = await tx.question.updateMany({ where: { id: qid, quizSetId: id }, data: { ...fields, orderIndex: i } });
-          if (!r.count) throw badRequest(`Câu hỏi #${qid} không thuộc bộ này`);
-        } else {
-          await tx.question.create({ data: { ...fields, quizSetId: id, orderIndex: i } });
-        }
-      }
-    }
+    if (storedQuestions) await syncQuestions(tx, id, storedQuestions);
   });
   return getSet(userId, id);
 }
@@ -127,53 +307,70 @@ async function deleteSet(userId, id) {
 }
 
 // ------------------------------------------------------------------ Sinh câu hỏi bằng AI (xem trước, chưa lưu)
-async function generate(userId, { fileId, noteId, text, count, types, difficulty, chapter }) {
-  AiModel.ensureConfigured();
-  let source = '';
-  let label = '';
+/** Nội dung nguồn để AI soạn câu hỏi: tài liệu UniDrive, ghi chú hoặc đoạn văn người dùng dán vào. */
+async function loadGenerateSource(userId, { fileId, noteId, text, chapter }) {
   if (fileId) {
     const file = await DriveModel.readableFile(userId, fileId);
-    label = `Tài liệu "${file.originalName}"`;
+    const label = `Tài liệu "${file.originalName}"`;
     if (chapter) {
       // Có chương/chủ đề => chỉ lấy các đoạn liên quan thay vì toàn bộ tài liệu
       const { chunks } = await RetrievalModel.retrieve(userId, chapter, { fileIds: [fileId], limit: 12 });
-      source = chunks.map((c) => c.content).join('\n\n');
+      const source = chunks.map((chunk) => chunk.content).join('\n\n');
+      if (source) return { label, source };
     }
-    if (!source) {
-      const t = await DriveModel.fileText(userId, fileId, { maxChars: config.ai.maxInputChars });
-      if (t.status !== 'READY') throw badRequest('Tài liệu chưa xử lý xong hoặc không có nội dung văn bản');
-      source = t.text;
-    }
-  } else if (noteId) {
-    const n = await NoteModel.readableNote(userId, noteId);
-    label = `Ghi chú "${n.title}"`;
-    source = n.contentText;
-  } else {
-    label = 'Nội dung';
-    source = text || '';
+    const fileText = await DriveModel.fileText(userId, fileId, { maxChars: config.ai.maxInputChars });
+    if (fileText.status !== 'READY') throw badRequest('Tài liệu chưa xử lý xong hoặc không có nội dung văn bản');
+    return { label, source: fileText.text };
   }
+  if (noteId) {
+    const note = await NoteModel.readableNote(userId, noteId);
+    return { label: `Ghi chú "${note.title}"`, source: note.contentText };
+  }
+  return { label: 'Nội dung', source: text || '' };
+}
+
+async function generate(userId, { fileId, noteId, text, count, types, difficulty, chapter }) {
+  AiModel.ensureConfigured();
+  const { label, source } = await loadGenerateSource(userId, { fileId, noteId, text, chapter });
   if (source.trim().length < 50) throw badRequest('Nội dung quá ngắn để tạo câu hỏi');
+
   const { data } = await AiModel.completeJson(userId, 'quiz.generate', {
     system: aiPrompts.quizPrompt({ count, types, difficulty, chapter }),
     messages: [{ role: 'user', content: `${label}:\n\n${source}` }],
     maxTokens: Math.min(config.ai.maxOutputTokens, 400 + count * 220),
   });
+
+  // Không tin dữ liệu AI: làm sạch từng câu, bỏ câu sai định dạng hoặc sai loại đã chọn
   const raw = Array.isArray(data?.questions) ? data.questions : [];
-  const questions = raw.map(sanitizeGenerated).filter((q) => q && types.includes(q.type)).slice(0, count);
-  return { questions, requested: count, received: raw.length, discarded: raw.length - questions.length, note: 'Hãy xem lại, chỉnh sửa rồi bấm Lưu. Câu hỏi chưa được lưu.' };
+  const questions = [];
+  for (const item of raw) {
+    if (questions.length >= count) break;
+    const question = sanitizeGenerated(item);
+    if (question && types.includes(question.type)) questions.push(question);
+  }
+  // Sinh từ tài liệu => dò nguồn cho từng câu (người dùng xem trước nguồn trước khi lưu)
+  const preview = fileId ? await matchQuestionSources(fileId, questions) : questions;
+  return {
+    questions: preview,
+    requested: count,
+    received: raw.length,
+    discarded: raw.length - questions.length,
+    note: 'Hãy xem lại, chỉnh sửa rồi bấm Lưu. Câu hỏi chưa được lưu.',
+  };
 }
 
 // ------------------------------------------------------------------ Làm bài
 async function startAttempt(userId, setId, { mode, count, shuffle: doShuffle = true, timeLimitMin, topic, difficulty }) {
-  await ownSet(userId, setId);
-  let questions = await prisma.question.findMany({
-    where: { quizSetId: setId, ...(topic ? { topic } : {}), ...(difficulty ? { difficulty } : {}) },
-    orderBy: [{ orderIndex: 'asc' }, { id: 'asc' }],
-  });
+  // Người khác làm được bộ câu hỏi đang chia sẻ công khai; câu hỏi gửi về luôn qua publicQuestion (không kèm đáp án)
+  await playableSet(userId, setId);
+  const where = { quizSetId: setId };
+  if (topic) where.topic = topic;
+  if (difficulty) where.difficulty = difficulty;
+
+  let questions = await prisma.question.findMany({ where, orderBy: [{ orderIndex: 'asc' }, { id: 'asc' }] });
   if (!questions.length) throw badRequest('Bộ câu hỏi chưa có câu nào phù hợp');
   if (doShuffle || mode === 'QUICK') questions = shuffle(questions);
-  const limit = mode === 'QUICK' ? Math.min(count || 10, questions.length) : count ? Math.min(count, questions.length) : questions.length;
-  questions = questions.slice(0, limit);
+  questions = questions.slice(0, questionLimit(mode, count, questions.length));
   const attempt = await prisma.quizAttempt.create({
     data: {
       userId,
@@ -187,40 +384,98 @@ async function startAttempt(userId, setId, { mode, count, shuffle: doShuffle = t
   return { attempt, questions: questions.map(publicQuestion) };
 }
 
+/** Số câu của bài làm: QUICK mặc định 10 câu; chế độ khác lấy hết nếu không chọn số câu. */
+function questionLimit(mode, count, available) {
+  if (mode === 'QUICK') return Math.min(count || 10, available);
+  if (count) return Math.min(count, available);
+  return available;
+}
+
 async function ownAttempt(userId, id) {
-  const a = await prisma.quizAttempt.findFirst({ where: { id, userId }, include: { quizSet: { select: { id: true, title: true } } } });
+  const a = await prisma.quizAttempt.findFirst({ where: { id, userId }, include: { quizSet: { select: { id: true, title: true, userId: true, sourceFileId: true } } } });
   if (!a) throw notFound('Không tìm thấy bài làm');
   return a;
+}
+
+/**
+ * Bài làm trả cho frontend: thêm canManage (người làm có phải chủ bộ câu hỏi) và sharedPostId
+ * (bài UniShare để quay lại khi làm bộ câu hỏi của người khác). Không trả id chủ sở hữu.
+ */
+async function attemptView(userId, a) {
+  // sourceFileId chỉ dùng nội bộ (dò đoạn đối chiếu), không trả cho người làm bộ được chia sẻ
+  const { userId: ownerId, sourceFileId, ...quizSet } = a.quizSet;
+  const canManage = ownerId === userId;
+  let sharedPostId = null;
+  if (!canManage) {
+    const post = await prisma.post.findFirst({
+      where: { quizSetId: a.quizSetId, type: 'QUIZ', status: 'PUBLISHED', deletedAt: null },
+      select: { id: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    sharedPostId = post?.id ?? null;
+  }
+  return { ...a, quizSet, canManage, sharedPostId };
 }
 
 function deadlinePassed(a) {
   return a.timeLimitSec && Date.now() > a.startedAt.getTime() + (a.timeLimitSec + 30) * 1000; // 30s dung sai mạng
 }
 
+/** Câu hỏi của bài làm theo đúng thứ tự lúc bắt đầu (bỏ qua câu đã bị xóa khỏi bộ). */
+async function attemptQuestions(a) {
+  const rows = await prisma.question.findMany({ where: { id: { in: a.questionIds } } });
+  const byId = new Map(rows.map((q) => [q.id, q]));
+  const ordered = [];
+  for (const questionId of a.questionIds) {
+    const question = byId.get(questionId);
+    if (question) ordered.push(question);
+  }
+  return ordered;
+}
+
+/**
+ * Câu hỏi của bài CHƯA nộp: không kèm đáp án.
+ * Riêng chế độ Luyện tập, câu đã trả lời được xem đáp án và giải thích ngay.
+ */
+function inProgressQuestion(a, question, answer) {
+  const base = { ...publicQuestion(question), yourAnswer: answer?.answer ?? null };
+  if (a.mode !== 'PRACTICE' || !answer) return base;
+  return { ...base, locked: true, isCorrect: answer.isCorrect, correctAnswer: question.correctAnswer, explanation: question.explanation };
+}
+
+/** Số giây còn lại của bài có giới hạn thời gian (null nếu không giới hạn). */
+function remainingSeconds(a) {
+  if (!a.timeLimitSec) return null;
+  const endsAt = a.startedAt.getTime() + a.timeLimitSec * 1000;
+  return Math.max(0, Math.round((endsAt - Date.now()) / 1000));
+}
+
 async function getAttempt(userId, id) {
   const a = await ownAttempt(userId, id);
-  const qs = await prisma.question.findMany({ where: { id: { in: a.questionIds } } });
-  const byId = new Map(qs.map((q) => [q.id, q]));
-  const ordered = a.questionIds.map((qid) => byId.get(qid)).filter(Boolean);
+  const ordered = await attemptQuestions(a);
   const answers = await prisma.quizAnswer.findMany({ where: { attemptId: id } });
-  const ansMap = new Map(answers.map((x) => [x.questionId, x]));
+  const answerByQuestion = new Map(answers.map((answer) => [answer.questionId, answer]));
+  const attempt = await attemptView(userId, a);
+
   if (a.status === 'SUBMITTED') {
-    return {
-      attempt: a,
-      review: ordered.map((q) => ({ ...q, yourAnswer: ansMap.get(q.id)?.answer ?? null, isCorrect: ansMap.get(q.id)?.isCorrect ?? false })),
-    };
+    // Đã nộp => được xem đáp án và giải thích; câu SAI kèm đoạn tài liệu để đối chiếu (nếu đọc được tài liệu)
+    const file = await readableSourceFile(userId, a.quizSet.sourceFileId);
+    const topicCache = new Map();
+    const review = [];
+    for (const question of ordered) {
+      const answer = answerByQuestion.get(question.id);
+      const correct = answer?.isCorrect ?? false;
+      const source = correct ? null : await wrongAnswerSource(file, question, topicCache);
+      review.push({ ...withoutSourceColumns(question), yourAnswer: answer?.answer ?? null, isCorrect: correct, source });
+    }
+    return { attempt, review };
   }
-  return {
-    attempt: a,
-    questions: ordered.map((q) => {
-      const ans = ansMap.get(q.id);
-      const base = { ...publicQuestion(q), yourAnswer: ans?.answer ?? null };
-      // Practice: câu đã trả lời được xem đáp án ngay
-      if (a.mode === 'PRACTICE' && ans) return { ...base, locked: true, isCorrect: ans.isCorrect, correctAnswer: q.correctAnswer, explanation: q.explanation };
-      return base;
-    }),
-    remainingSec: a.timeLimitSec ? Math.max(0, Math.round((a.startedAt.getTime() + a.timeLimitSec * 1000 - Date.now()) / 1000)) : null,
-  };
+
+  const questions = [];
+  for (const question of ordered) {
+    questions.push(inProgressQuestion(a, question, answerByQuestion.get(question.id)));
+  }
+  return { attempt, questions, remainingSec: remainingSeconds(a) };
 }
 
 /** Practice mode: trả lời từng câu, nhận phản hồi ngay cho CHÍNH câu đó. */
@@ -234,7 +489,9 @@ async function answerPractice(userId, id, { questionId, answer }) {
   const q = await prisma.question.findUnique({ where: { id: questionId } });
   const correct = isCorrect(q, answer);
   await prisma.quizAnswer.create({ data: { attemptId: id, questionId, answer, isCorrect: correct } });
-  return { questionId, isCorrect: correct, correctAnswer: q.correctAnswer, explanation: q.explanation };
+  let source = null;
+  if (!correct) source = await wrongAnswerSource(await readableSourceFile(userId, a.quizSet.sourceFileId), q, new Map());
+  return { questionId, isCorrect: correct, correctAnswer: q.correctAnswer, explanation: q.explanation, source };
 }
 
 /** Lưu tạm câu trả lời (Quick/Mock) – không chấm, không trả đáp án. */
@@ -242,22 +499,26 @@ async function saveAnswers(userId, id, answers) {
   const a = await ownAttempt(userId, id);
   if (a.status !== 'IN_PROGRESS') throw badRequest('Bài làm đã kết thúc');
   if (a.mode === 'PRACTICE') throw badRequest('Chế độ Luyện tập trả lời từng câu');
-  const valid = answers.filter((x) => a.questionIds.includes(x.questionId));
-  await prisma.$transaction(
-    valid.map((x) =>
+  // Chỉ lưu câu thuộc bài làm này (bỏ qua id câu hỏi lạ)
+  const valid = answers.filter((item) => a.questionIds.includes(item.questionId));
+  const upserts = [];
+  for (const item of valid) {
+    upserts.push(
       prisma.quizAnswer.upsert({
-        where: { attemptId_questionId: { attemptId: id, questionId: x.questionId } },
-        create: { attemptId: id, questionId: x.questionId, answer: x.answer ?? undefined },
-        update: { answer: x.answer ?? undefined, answeredAt: new Date() },
+        where: { attemptId_questionId: { attemptId: id, questionId: item.questionId } },
+        create: { attemptId: id, questionId: item.questionId, answer: item.answer ?? undefined },
+        update: { answer: item.answer ?? undefined, answeredAt: new Date() },
       })
-    )
-  );
+    );
+  }
+  await prisma.$transaction(upserts);
   return { saved: valid.length };
 }
 
 async function submit(userId, id, answers = []) {
   const a = await ownAttempt(userId, id);
   if (a.status === 'SUBMITTED') return getAttempt(userId, id);
+  // Bài thi quá giờ: không nhận câu trả lời gửi kèm lúc nộp, chỉ chấm những gì đã lưu trước đó
   if (a.mode !== 'PRACTICE' && answers.length && !deadlinePassed(a)) await saveAnswers(userId, id, answers);
   const qs = await prisma.question.findMany({ where: { id: { in: a.questionIds } } });
   const saved = await prisma.quizAnswer.findMany({ where: { attemptId: id } });
@@ -272,7 +533,9 @@ async function submit(userId, id, answers = []) {
     else updates.push(prisma.quizAnswer.create({ data: { attemptId: id, questionId: q.id, isCorrect: false } }));
   }
   const score = a.totalCount ? Math.round((correctCount / a.totalCount) * 100) / 10 : 0; // thang 10
-  await prisma.$transaction([...updates, prisma.quizAttempt.update({ where: { id }, data: { status: 'SUBMITTED', submittedAt: new Date(), correctCount, score } })]);
+  // Lưu kết quả từng câu và trạng thái "đã nộp" cùng lúc (hoặc tất cả, hoặc không gì cả)
+  updates.push(prisma.quizAttempt.update({ where: { id }, data: { status: 'SUBMITTED', submittedAt: new Date(), correctCount, score } }));
+  await prisma.$transaction(updates);
   await ActivityModel.log(userId, 'quiz.submit', `Hoàn thành "${a.quizSet.title}": ${correctCount}/${a.totalCount} câu đúng (${score}/10)`, {
     entityType: 'QUIZ_SET',
     entityId: a.quizSetId,
@@ -281,8 +544,10 @@ async function submit(userId, id, answers = []) {
 }
 
 async function history(userId, { setId }) {
+  const where = { userId };
+  if (setId) where.quizSetId = setId;
   return prisma.quizAttempt.findMany({
-    where: { userId, ...(setId ? { quizSetId: setId } : {}) },
+    where,
     include: { quizSet: { select: { id: true, title: true } } },
     orderBy: { startedAt: 'desc' },
     take: 100,
@@ -290,40 +555,75 @@ async function history(userId, { setId }) {
 }
 
 /** Thống kê kết quả + chủ đề còn yếu (tỉ lệ đúng < 60%, cần ≥ 3 lượt trả lời). */
+/**
+ * Gom câu trả lời theo một tiêu chí (chủ đề, độ khó, loại câu) và tính % đúng.
+ * Kết quả sắp xếp từ nhóm làm kém nhất. Câu không có giá trị tiêu chí (vd. chưa gắn chủ đề) bị bỏ qua.
+ */
+function accuracyBy(answers, getKey) {
+  const groups = new Map();
+  for (const answer of answers) {
+    const key = getKey(answer);
+    if (!key) continue;
+    if (!groups.has(key)) groups.set(key, { key, total: 0, correct: 0 });
+    const group = groups.get(key);
+    group.total++;
+    if (answer.isCorrect) group.correct++;
+  }
+
+  const result = [];
+  for (const group of groups.values()) {
+    result.push({ ...group, accuracy: Math.round((group.correct / group.total) * 100) });
+  }
+  return result.sort((x, y) => x.accuracy - y.accuracy);
+}
+
+/** Điểm trung bình (1 chữ số thập phân) và điểm cao nhất; null nếu chưa nộp bài nào. */
+function scoreSummary(attempts) {
+  if (!attempts.length) return { averageScore: null, bestScore: null };
+  let sum = 0;
+  let best = 0;
+  for (const attempt of attempts) {
+    const score = attempt.score || 0;
+    sum += score;
+    if (score > best) best = score;
+  }
+  return { averageScore: Math.round((sum / attempts.length) * 10) / 10, bestScore: best };
+}
+
 async function stats(userId, { setId }) {
+  const attemptFilter = { userId, status: 'SUBMITTED' };
+  if (setId) attemptFilter.quizSetId = setId;
+
   const answers = await prisma.quizAnswer.findMany({
-    where: { attempt: { userId, status: 'SUBMITTED', ...(setId ? { quizSetId: setId } : {}) } },
+    where: { attempt: attemptFilter },
     select: { isCorrect: true, question: { select: { topic: true, difficulty: true, type: true, quizSet: { select: { id: true, title: true } } } } },
     take: 20000,
   });
-  const by = (keyFn) => {
-    const m = new Map();
-    for (const a of answers) {
-      const k = keyFn(a);
-      if (!k) continue;
-      const cur = m.get(k) || { key: k, total: 0, correct: 0 };
-      cur.total++;
-      if (a.isCorrect) cur.correct++;
-      m.set(k, cur);
-    }
-    return [...m.values()].map((x) => ({ ...x, accuracy: Math.round((x.correct / x.total) * 100) })).sort((x, y) => x.accuracy - y.accuracy);
-  };
   const attempts = await prisma.quizAttempt.findMany({
-    where: { userId, status: 'SUBMITTED', ...(setId ? { quizSetId: setId } : {}) },
+    where: attemptFilter,
     select: { score: true, submittedAt: true, mode: true, quizSet: { select: { title: true } } },
     orderBy: { submittedAt: 'asc' },
     take: 200,
   });
-  const byTopic = by((a) => a.question.topic || null);
+
+  const byTopic = accuracyBy(answers, (answer) => answer.question.topic || null);
+  const { averageScore, bestScore } = scoreSummary(attempts);
+  // 20 lượt gần nhất để vẽ biểu đồ xu hướng
+  const trend = [];
+  for (const attempt of attempts.slice(-20)) {
+    trend.push({ score: attempt.score, date: attempt.submittedAt, title: attempt.quizSet.title, mode: attempt.mode });
+  }
+
   return {
     totalAttempts: attempts.length,
-    averageScore: attempts.length ? Math.round((attempts.reduce((s, a) => s + (a.score || 0), 0) / attempts.length) * 10) / 10 : null,
-    bestScore: attempts.length ? Math.max(...attempts.map((a) => a.score || 0)) : null,
-    trend: attempts.slice(-20).map((a) => ({ score: a.score, date: a.submittedAt, title: a.quizSet.title, mode: a.mode })),
+    averageScore,
+    bestScore,
+    trend,
     byTopic,
-    byDifficulty: by((a) => a.question.difficulty),
-    byType: by((a) => a.question.type),
-    weakTopics: byTopic.filter((t) => t.total >= 3 && t.accuracy < 60),
+    byDifficulty: accuracyBy(answers, (answer) => answer.question.difficulty),
+    byType: accuracyBy(answers, (answer) => answer.question.type),
+    // Chủ đề yếu: đủ 3 lượt trả lời và đúng dưới 60%
+    weakTopics: byTopic.filter((topic) => topic.total >= 3 && topic.accuracy < 60),
   };
 }
 
@@ -338,17 +638,30 @@ async function revealCard(userId, setId, questionId) {
   await ownSet(userId, setId);
   const q = await prisma.question.findFirst({ where: { id: questionId, quizSetId: setId } });
   if (!q) throw notFound('Không tìm thấy thẻ');
-  let back;
-  if (q.type === 'SINGLE') back = q.options?.find((o) => o.id === q.correctAnswer)?.text ?? q.correctAnswer;
-  else if (q.type === 'MULTIPLE') back = (q.options || []).filter((o) => q.correctAnswer.includes(o.id)).map((o) => o.text).join('; ');
-  else if (q.type === 'TRUE_FALSE') back = q.correctAnswer ? 'Đúng' : 'Sai';
-  else back = (q.correctAnswer || []).join(' / ');
-  return { id: q.id, back, explanation: q.explanation };
+  return { id: q.id, back: cardBack(q), explanation: q.explanation };
+}
+
+/** Mặt sau của thẻ: nội dung đáp án đúng, viết theo từng loại câu hỏi. */
+function cardBack(q) {
+  if (q.type === 'SINGLE') {
+    const option = q.options?.find((o) => o.id === q.correctAnswer);
+    return option?.text ?? q.correctAnswer;
+  }
+  if (q.type === 'MULTIPLE') {
+    const texts = [];
+    for (const option of q.options || []) {
+      if (q.correctAnswer.includes(option.id)) texts.push(option.text);
+    }
+    return texts.join('; ');
+  }
+  if (q.type === 'TRUE_FALSE') return q.correctAnswer ? 'Đúng' : 'Sai';
+  return (q.correctAnswer || []).join(' / '); // câu điền: các đáp án chấp nhận được
 }
 
 export const QuizModel = {
   listSets,
   getSet,
+  sharedSummary,
   createSet,
   updateSet,
   deleteSet,

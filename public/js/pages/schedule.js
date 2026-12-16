@@ -4,6 +4,41 @@ import { navigate, query, setQuery } from '../core/router.js';
 import { toast, showError, modal, confirmDialog, drawer, emptyState, errorState, skeleton, select, field, withLoading } from '../core/ui.js';
 import { isoDate, parseIsoDate, addDays, startOfWeek, isoWeekday, fmtDate, DAY_NAMES, DAY_SHORT, periodLabel, periodTime, PRIORITY, STATUS, fromLocalInput } from '../core/format.js';
 
+import { saveWithConflictCheck } from './schedule-conflict.js';
+import { confirmAndDeleteMeeting } from './schedule-meeting-delete.js';
+
+// Phiên task đã xếp giờ (từ UniTask) – vẽ khác buổi học: viền nét đứt, biểu tượng task, ghi giờ + trạng thái
+const TASK_KIND_LABELS = { review: 'Phiên ôn', work: 'Phiên làm', task: 'Việc đã xếp giờ' };
+const toMinutes = (text) => {
+  const [hours, minutes] = String(text || '').split(':').map(Number);
+  return Number.isFinite(hours) && Number.isFinite(minutes) ? hours * 60 + minutes : null;
+};
+/** Mở đúng task trong UniTask */
+const openTaskPage = (t) => navigate(`/tasks?open=${t.id}`);
+function taskTitle(t) {
+  return `${TASK_KIND_LABELS[t.kind]}: ${t.title} – ${t.startTime}–${t.endTime} – ${STATUS[t.status]?.label || t.status}${t.subject ? ` – ${t.subject.name}` : ''}`;
+}
+/** Khối phiên task trên lịch tuần (style: vị trí trong lưới, nếu có) */
+function weekTaskBlock(t, style = {}) {
+  return h(
+    'button',
+    { class: `wg-event wg-task ${t.status === 'DONE' ? 'done' : ''}`, style: { '--c': t.subject?.color || 'var(--primary)', ...style }, title: taskTitle(t), onclick: () => openTaskPage(t), 'data-task-id': t.id },
+    h('div', { class: 'ev-title' }, icon(t.kind === 'review' ? 'target' : 'task', { size: 11 }), ` ${t.title}`),
+    h('div', { class: 'ev-meta' }, `${t.startTime}–${t.endTime} · ${STATUS[t.status]?.label || t.status}`),
+    t.crossesMidnight ? h('div', { class: 'ev-flag' }, icon('alert', { size: 11 }), ' Phiên qua nửa đêm – mở task để sửa giờ') : null
+  );
+}
+function scheduleLegend(taskCount) {
+  // Lịch dùng giờ Việt Nam; ô nhập giờ của trình duyệt dùng giờ máy => cảnh báo nếu máy đặt múi giờ khác UTC+7
+  const otherZone = new Date().getTimezoneOffset() !== -420;
+  return h(
+    'div',
+    {},
+    h('div', { class: 'row wrap tiny muted schedule-legend' }, h('span', { class: 'legend-meeting' }, 'Buổi học'), h('span', { class: 'legend-task' }, `Phiên ôn / việc đã xếp giờ (${taskCount}) – bấm để mở trong UniTask`), h('span', {}, 'Giờ theo múi giờ Việt Nam (UTC+7).')),
+    otherZone ? h('div', { class: 'alert warning mt-8' }, icon('alert'), h('div', { class: 'small' }, 'Máy của bạn đang đặt múi giờ khác Việt Nam: UniSchedule hiển thị giờ Việt Nam, còn ô nhập giờ trong UniTask dùng giờ của máy. Hãy đặt múi giờ Asia/Ho_Chi_Minh để tránh lệch giờ.')) : null
+  );
+}
+
 const PALETTE = ['#2563EB', '#0891B2', '#10B981', '#F59E0B', '#EF4444', '#EC4899', '#14B8A6', '#F97316', '#84CC16', '#0EA5E9', '#64748B', '#CA8A04'];
 
 export function mount(container) {
@@ -17,6 +52,7 @@ export function mount(container) {
     subjects: [],
     periods: [],
     meetings: [],
+    tasks: [], // phiên task đã xếp giờ (GET /schedules/task-sessions)
     conflicts: [],
   };
 
@@ -112,12 +148,14 @@ export function mount(container) {
     rangeLabel.textContent = month ? `Tháng ${month.getMonth() + 1}/${month.getFullYear()}` : `${fmtDate(isoDate(from))} – ${fmtDate(isoDate(to))}`;
     try {
       const params = { from: isoDate(from), to: isoDate(to), semesterId: state.semesterId, subjectId: state.subjectId };
-      const [meetings, conflicts] = await Promise.all([api.get('/schedules/meetings', params), api.get('/schedules/conflicts', { from: params.from, to: params.to, semesterId: state.semesterId })]);
+      const [meetings, conflicts, tasks] = await Promise.all([api.get('/schedules/meetings', params), api.get('/schedules/conflicts', { from: params.from, to: params.to, semesterId: state.semesterId }), api.get('/schedules/task-sessions', params)]);
       state.meetings = meetings;
       state.conflicts = conflicts;
+      state.tasks = tasks;
       conflictBadge.hidden = !conflicts.length;
       conflictBadge.replaceChildren(icon('alert'), `${conflicts.length} xung đột`);
-      if (!state.subjects.length) {
+      // Chưa có môn học nhưng đã có phiên task => vẫn vẽ lịch để thấy các phiên
+      if (!state.subjects.length && !tasks.length) {
         body.replaceChildren(
           emptyState({
             icon: 'calendar',
@@ -157,6 +195,21 @@ export function mount(container) {
       if (!byDay.has(m.date)) byDay.set(m.date, []);
       byDay.get(m.date).push(m);
     }
+    // Phiên task: đặt vào các tiết mà khoảng giờ của nó chồng lên (cần giờ tiết học);
+    // ngoài mọi tiết (vd. buổi tối) hoặc chưa có giờ tiết => hàng "Ngoài giờ tiết học" bên dưới, vẫn ghi đúng giờ
+    const timedPeriods = state.periods.map((p) => ({ n: p.periodNumber, start: toMinutes(p.startTime), end: toMinutes(p.endTime) })).filter((p) => p.start !== null && p.end !== null);
+    const outside = new Map();
+    for (const t of state.tasks) {
+      const hit = t.crossesMidnight ? [] : timedPeriods.filter((p) => p.start < t.endMinutes && p.end > t.startMinutes && p.n <= maxPeriod);
+      if (!hit.length) {
+        if (!outside.has(t.date)) outside.set(t.date, []);
+        outside.get(t.date).push(t);
+        continue;
+      }
+      const item = { _task: t, startPeriod: Math.min(...hit.map((p) => p.n)), endPeriod: Math.max(...hit.map((p) => p.n)) };
+      if (!byDay.has(t.date)) byDay.set(t.date, []);
+      byDay.get(t.date).push(item);
+    }
     for (const [date, list] of byDay) {
       const col = days.findIndex((d) => isoDate(d) === date);
       if (col < 0) continue;
@@ -172,6 +225,17 @@ export function mount(container) {
       }
       for (const m of list) {
         const overlapLanes = list.filter((o) => o.startPeriod <= m.endPeriod && o.endPeriod >= m.startPeriod).reduce((mx, o) => Math.max(mx, o._lane + 1), 1);
+        if (m._task) {
+          grid.append(
+            weekTaskBlock(m._task, {
+              gridColumn: col + 2,
+              gridRow: `${m.startPeriod + 1} / ${m.endPeriod + 2}`,
+              width: `calc(${100 / overlapLanes}% - 4px)`,
+              marginLeft: `calc(${(100 / overlapLanes) * m._lane}% + 2px)`,
+            })
+          );
+          continue;
+        }
         const ev = h(
           'button',
           {
@@ -196,9 +260,20 @@ export function mount(container) {
       }
     }
     const hasTimes = state.periods.some((p) => p.startTime);
+    if (outside.size) {
+      const row = maxPeriod + 2;
+      grid.style.gridTemplateRows += ' minmax(56px, auto)';
+      grid.append(h('div', { class: 'wg-period shift-start wg-outside-label', style: { gridRow: row } }, h('div', { class: 'tiny bold' }, hasTimes ? 'Ngoài giờ tiết học' : 'Phiên task')));
+      days.forEach((d, c) => {
+        const list = (outside.get(isoDate(d)) || []).sort((a, b) => a.startMinutes - b.startMinutes);
+        grid.append(h('div', { class: `wg-cell shift-start wg-outside ${isoDate(d) === today ? 'today' : ''}`, style: { gridRow: row, gridColumn: c + 2 } }, list.map((t) => weekTaskBlock(t))));
+      });
+    }
     return h(
       'div',
       { class: 'col gap-12' },
+      scheduleLegend(state.tasks.length),
+      !state.subjects.length ? h('div', { class: 'alert info' }, icon('info'), h('div', {}, 'Chưa có thời khóa biểu – lịch chỉ hiện các phiên task đã xếp giờ. ', h('a', { href: '/schedule/import' }, 'Nhập thời khóa biểu'))) : null,
       h('div', { class: 'card', style: { overflow: 'auto' } }, grid),
       !hasTimes ? h('div', { class: 'alert info' }, icon('info'), h('div', {}, 'Chưa có bảng giờ học chính thức – lịch đang hiển thị theo ', h('b', {}, 'số tiết'), '. Quản trị viên có thể cấu hình giờ bắt đầu/kết thúc từng tiết trong trang Quản trị.')) : null
     );
@@ -213,7 +288,18 @@ export function mount(container) {
       if (!byDate.has(m.date)) byDate.set(m.date, []);
       byDate.get(m.date).push(m);
     }
+    const tasksByDate = new Map();
+    for (const t of state.tasks) {
+      if (!tasksByDate.has(t.date)) tasksByDate.set(t.date, []);
+      tasksByDate.get(t.date).push(t);
+    }
+    const monthTask = (t) =>
+      h('button', { class: `mg-ev mg-task ${t.status === 'DONE' ? 'done' : ''}`, style: { '--c': t.subject?.color || 'var(--primary)' }, onclick: () => openTaskPage(t), title: taskTitle(t), 'data-task-id': t.id }, h('span', { class: 'truncate' }, `${t.startTime} ${t.title}`));
     return h(
+      'div',
+      { class: 'col gap-12' },
+      scheduleLegend(state.tasks.length),
+      h(
       'div',
       { class: 'card month-grid' },
       DAY_SHORT.slice(1).map((d) => h('div', { class: 'mg-head' }, d)),
@@ -221,14 +307,21 @@ export function mount(container) {
         const d = addDays(start, i);
         const iso = isoDate(d);
         const list = byDate.get(iso) || [];
+        const dayTasks = (tasksByDate.get(iso) || []).sort((a, b) => a.startMinutes - b.startMinutes);
+        // Tối đa 4 mục mỗi ô: buổi học trước, rồi phiên task theo giờ; còn lại => "+N"
+        const shownMeetings = list.slice(0, 4);
+        const shownTasks = dayTasks.slice(0, Math.max(0, 4 - shownMeetings.length));
+        const hidden = list.length + dayTasks.length - shownMeetings.length - shownTasks.length;
         return h(
           'div',
           { class: `mg-cell ${d.getMonth() !== month.getMonth() ? 'other' : ''} ${iso === today ? 'today' : ''}` },
           h('button', { class: 'mg-date', onclick: () => ((state.date = d), setView('week')), title: 'Xem tuần này' }, d.getDate()),
-          list.slice(0, 4).map((m) => h('button', { class: `mg-ev ${cIds.has(m.id) ? 'conflict' : ''} ${m.status === 'CANCELLED' ? 'cancelled' : ''}`, style: { '--c': m.subject.color }, onclick: () => openMeeting(m.id), title: `${m.subject.name} – ${periodLabel(m.startPeriod, m.endPeriod)}` }, h('span', { class: 'truncate' }, `T${m.startPeriod}-${m.endPeriod} ${m.subject.name}`))),
-          list.length > 4 ? h('button', { class: 'tiny muted mg-more', onclick: () => ((state.date = d), setView('week')) }, `+${list.length - 4} buổi`) : null
+          shownMeetings.map((m) => h('button', { class: `mg-ev ${cIds.has(m.id) ? 'conflict' : ''} ${m.status === 'CANCELLED' ? 'cancelled' : ''}`, style: { '--c': m.subject.color }, onclick: () => openMeeting(m.id), title: `${m.subject.name} – ${periodLabel(m.startPeriod, m.endPeriod)}` }, h('span', { class: 'truncate' }, `T${m.startPeriod}-${m.endPeriod} ${m.subject.name}`))),
+          shownTasks.map(monthTask),
+          hidden > 0 ? h('button', { class: 'tiny muted mg-more', onclick: () => ((state.date = d), setView('week')) }, `+${hidden} mục`) : null
         );
       })
+      )
     );
   }
 
@@ -311,6 +404,20 @@ export function mount(container) {
   }
 
   // ---------------------------------------------------------------- Meeting detail
+  /** Nội dung hộp thoại "Xóa buổi học này?": buổi nào bị xóa, cái gì được giữ lại. */
+  function deleteMeetingMessage(info, meeting) {
+    const lines = [
+      h('div', { class: 'card card-pad mb-8 small' }, h('div', {}, h('b', {}, 'Môn: '), info.subjectName), h('div', {}, h('b', {}, 'Ngày: '), `${info.weekday}, ${info.date}`), h('div', {}, h('b', {}, 'Tiết: '), info.periods)),
+      h('p', { class: 'small muted' }, 'Chỉ xóa buổi của ngày này. Các buổi khác và lịch lặp của môn vẫn giữ nguyên.'),
+    ];
+    if (meeting.tasks.length) {
+      lines.push(h('p', { class: 'small muted' }, `${meeting.tasks.length} công việc của buổi này vẫn được giữ trong UniTask, chỉ bỏ liên kết với buổi học.`));
+    }
+    if (meeting.note) lines.push(h('p', { class: 'small muted' }, 'Ghi chú của buổi học sẽ bị xóa cùng buổi.'));
+    lines.push(h('p', { class: 'tiny faint' }, 'Lưu ý: nếu sau này bạn sửa và lưu lại lịch của môn, các buổi học được tạo lại theo lịch lặp (kể cả buổi này).'));
+    return h('div', {}, lines);
+  }
+
   async function openMeeting(id) {
     let m;
     try {
@@ -366,6 +473,24 @@ export function mount(container) {
             try {
               await api.patch(`/schedules/meetings/${m.id}`, { status: m.status === 'CANCELLED' ? 'SCHEDULED' : 'CANCELLED' });
               toast('Đã cập nhật');
+              close();
+              loadMeetings();
+            } catch (e) {
+              showError(e);
+            }
+          },
+        }),
+        btn('Xóa buổi học này', {
+          icon: 'trash',
+          variant: 'ghost',
+          onClick: async () => {
+            try {
+              const result = await confirmAndDeleteMeeting(m, {
+                confirm: (info) => confirmDialog({ title: 'Xóa buổi học này?', message: deleteMeetingMessage(info, m), danger: true, confirmText: 'Xóa buổi', cancelText: 'Hủy' }),
+                remove: (id) => api.del(`/schedules/meetings/${id}`),
+              });
+              if (!result) return; // đã hủy: không gọi API, giữ nguyên dữ liệu
+              toast(result.keptTaskCount ? `Đã xóa buổi học. ${result.keptTaskCount} công việc vẫn được giữ trong UniTask` : 'Đã xóa buổi học');
               close();
               loadMeetings();
             } catch (e) {
@@ -494,9 +619,21 @@ export function mount(container) {
             if (periods.some((p) => !p.startDate || !p.endDate)) return toast.error('Hãy nhập đủ ngày bắt đầu/kết thúc cho mỗi khoảng lịch');
             await withLoading(e.currentTarget, async () => {
               try {
-                if (existing) await api.patch(`/schedules/subjects/${existing.id}`, body);
-                else await api.post('/schedules/subjects', body);
-                toast(existing ? 'Đã cập nhật môn học' : 'Đã thêm môn học');
+                // Bước 1: kiểm tra trùng lịch (không lưu). Bước 2: chỉ lưu khi không trùng hoặc đã xác nhận.
+                const saved = await saveWithConflictCheck({
+                  newName: body.name,
+                  confirmText: existing ? 'Xóa môn cũ và lưu thay đổi' : 'Xóa môn cũ và thêm môn mới',
+                  cancelText: existing ? 'Không lưu' : 'Không thêm',
+                  check: () => api.post('/schedules/subjects/check-conflicts', { subjectId: existing?.id, name: body.name, periods: body.periods }),
+                  save: (replaceSubjectIds) => {
+                    const payload = { ...body, replaceSubjectIds };
+                    return existing ? api.patch(`/schedules/subjects/${existing.id}`, payload) : api.post('/schedules/subjects', payload);
+                  },
+                });
+                if (!saved) return; // người dùng chọn "Không thêm": giữ nguyên form, không lưu gì
+                const replaced = saved.replacedSubjects?.length || 0;
+                if (replaced) toast(`Đã xóa ${replaced} môn cũ và ${existing ? 'lưu môn học' : 'thêm môn mới'}`);
+                else toast(existing ? 'Đã cập nhật môn học' : 'Đã thêm môn học');
                 close();
                 loadAll();
               } catch (err) {

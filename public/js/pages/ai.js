@@ -5,6 +5,7 @@ import { store } from '../core/store.js';
 import { toast, showError, modal, confirmDialog, promptDialog, menu, emptyState, errorState, skeleton } from '../core/ui.js';
 import { relativeTime, fileSize } from '../core/format.js';
 import { renderMarkdown } from '../core/markdown.js';
+import { sourceHref } from './drive.js';
 
 const SUGGESTIONS = [
   'Giải thích thuật toán Dijkstra bằng ví dụ đơn giản',
@@ -127,11 +128,11 @@ export function mount(container, { params }) {
           'details',
           { class: 'msg-sources' },
           h('summary', {}, icon('book', { size: 13 }), ` ${m.sources.items.length} nguồn · ${m.sources.method === 'semantic' ? 'truy xuất ngữ nghĩa' : 'truy xuất từ khóa'}`),
-          m.sources.items.map((s) => h('div', { class: 'source-item', 'data-ref': s.ref }, h('div', { class: 'row small' }, h('span', { class: 'badge primary' }, s.ref), h('a', { href: `/drive?file=${s.fileId}`, class: 'bold truncate' }, s.fileName), h('span', { class: 'tiny muted' }, [s.pageNumber ? `trang ${s.pageNumber}` : null, `đoạn ${s.chunkIndex + 1}`].filter(Boolean).join(' · '))), h('div', { class: 'tiny muted' }, `“${s.excerpt}…”`)))
+          // AI không ghi số [n] nào => nói rõ đây là các đoạn đã gửi cho AI, không phải trích dẫn cụ thể
+          m.sources.uncited ? h('div', { class: 'tiny muted' }, 'AI không đánh số trích dẫn – dưới đây là các đoạn tài liệu đã dùng để trả lời.') : null,
+          m.sources.items.map((s) => h('div', { class: 'source-item', 'data-ref': s.ref }, h('div', { class: 'row small' }, h('span', { class: 'badge primary' }, s.ref), h('a', { href: sourceHref(s), class: 'bold truncate', title: 'Mở tài liệu tại đoạn này' }, s.fileName), h('span', { class: 'tiny muted' }, [s.pageNumber ? `trang ${s.pageNumber}` : null, `đoạn ${s.chunkIndex + 1}`].filter(Boolean).join(' · '))), h('div', { class: 'tiny muted' }, `“${s.excerpt}…”`)))
         )
-      : !mine && m.sources && !m.sources.items?.length
-        ? h('div', { class: 'tiny muted mt-8' }, 'Không tìm thấy đoạn tài liệu liên quan – câu trả lời dựa trên kiến thức chung.')
-        : null;
+      : null;
     const el = h(
       'div',
       { class: `msg ${mine ? 'mine' : 'ai'}` },
@@ -204,6 +205,9 @@ export function mount(container, { params }) {
       { class: 'row wrap', style: { gap: '4px' } },
       conv.documents.map((d) => h('span', { class: 'badge info' }, icon('file-text'), d.originalName, d.document?.status !== 'READY' ? ' (chưa sẵn sàng)' : d.document?.embeddedCount ? ' · ngữ nghĩa' : ''))
     );
+    // replaceChildren(null) sẽ in ra chữ "null" => chỉ thêm banner cảnh báo khi AI chưa cấu hình
+    let notConfiguredRow = [];
+    if (!aiStatus.configured) notConfiguredRow = [h('div', { style: { padding: '12px 20px 0' } }, notConfiguredBanner())];
     main.replaceChildren(
       h(
         'div',
@@ -251,7 +255,7 @@ export function mount(container, { params }) {
             ], { align: 'right' }),
         })
       ),
-      !aiStatus.configured ? h('div', { style: { padding: '12px 20px 0' } }, notConfiguredBanner()) : null,
+      ...notConfiguredRow,
       messagesEl,
       h('div', { class: 'chat-composer' }, h('div', { class: 'composer-box' }, input, sendBtn), h('div', { class: 'tiny faint center mt-8' }, 'UniAI có thể sai – hãy kiểm tra thông tin quan trọng. Tài liệu chỉ được gửi khi bạn đính kèm.'))
     );
