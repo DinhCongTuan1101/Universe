@@ -42,6 +42,14 @@ export const forgotPasswordLimiter = createLimiter({
   message: 'Bạn đã gửi quá nhiều yêu cầu quên mật khẩu. Vui lòng đợi 15 phút.',
 });
 
+// Nhập mã OTP quên mật khẩu: mỗi IP tối đa 15 lần / 15 phút (thêm lớp chặn dò mã bên cạnh giới hạn theo mã)
+export const otpVerifyLimiter = createLimiter({
+  windowMs: FIFTEEN_MINUTES,
+  limit: 15,
+  keyGenerator: byIp,
+  message: 'Bạn đã nhập mã OTP quá nhiều lần. Vui lòng đợi 15 phút.',
+});
+
 export const sensitiveLimiter = createLimiter({
   windowMs: FIFTEEN_MINUTES,
   limit: 10,

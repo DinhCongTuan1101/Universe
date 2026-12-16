@@ -114,18 +114,22 @@ enum PasswordResetStatus {
 }
 
 model PasswordReset {
-  id         Int                 @id @default(autoincrement())
-  userId     Int
-  status     PasswordResetStatus @default(PENDING)
+  id          Int                 @id @default(autoincrement())
+  userId      Int
+  status      PasswordResetStatus @default(PENDING)
   // Chỉ lưu SHA-256 của mã, KHÔNG lưu mã gốc => lộ database cũng không dùng được link
-  tokenHash  String?             @unique @db.Char(64)
-  expiresAt  DateTime?
-  issuedById Int? // Admin đã tạo link; null = hệ thống tự gửi email
-  issuedAt   DateTime?
-  emailed    Boolean             @default(false)
-  usedAt     DateTime?
-  requestIp  String?             @db.VarChar(64)
-  createdAt  DateTime            @default(now())
+  tokenHash   String?             @unique @db.Char(64)
+  // Quên mật khẩu bằng OTP (6 chữ số, 5 phút): chỉ lưu HMAC-SHA256(khóa server, muối + mã), KHÔNG lưu mã gốc
+  otpHash     String?             @db.Char(64)
+  otpSalt     String?             @db.Char(32)
+  otpAttempts Int                 @default(0) // số lần nhập sai mã này (quá giới hạn => mã bị hủy)
+  expiresAt   DateTime?
+  issuedById  Int? // Admin đã tạo link; null = hệ thống tự gửi email
+  issuedAt    DateTime?
+  emailed     Boolean             @default(false)
+  usedAt      DateTime?
+  requestIp   String?             @db.VarChar(64)
+  createdAt   DateTime            @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -633,23 +637,23 @@ model QuizSet {
 }
 
 model Question {
-  id            Int          @id @default(autoincrement())
-  quizSetId     Int
-  type          QuestionType
-  content       String       @db.Text
-  options       Json? // [{ id: "a", text: "..." }]
-  correctAnswer Json // SINGLE: "a" | MULTIPLE: ["a","c"] | TRUE_FALSE: true | SHORT: ["đáp án", "đồng nghĩa"]
-  explanation   String?      @db.Text
-  difficulty    Difficulty   @default(MEDIUM)
-  topic         String?      @db.VarChar(120)
+  id               Int          @id @default(autoincrement())
+  quizSetId        Int
+  type             QuestionType
+  content          String       @db.Text
+  options          Json? // [{ id: "a", text: "..." }]
+  correctAnswer    Json // SINGLE: "a" | MULTIPLE: ["a","c"] | TRUE_FALSE: true | SHORT: ["đáp án", "đồng nghĩa"]
+  explanation      String?      @db.Text
+  difficulty       Difficulty   @default(MEDIUM)
+  topic            String?      @db.VarChar(120)
   // Nguồn của câu hỏi trong tài liệu của bộ (QuizSet.sourceFileId). Do SERVER dò theo từ khóa, không lấy từ AI.
   // Trang và đoạn trích được chép lại lúc lưu để vẫn đúng nếu tài liệu được xử lý lại.
   sourceChunkIndex Int?
   sourcePage       Int?
-  sourceExcerpt    String?   @db.VarChar(600)
-  orderIndex    Int          @default(0)
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
+  sourceExcerpt    String?      @db.VarChar(600)
+  orderIndex       Int          @default(0)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
 
   quizSet QuizSet      @relation(fields: [quizSetId], references: [id], onDelete: Cascade)
   answers QuizAnswer[]

@@ -138,8 +138,8 @@ async function renderOverview(box, ctx) {
   if (!todo.length) todo.push(h('div', { class: 'alert success' }, icon('check-circle'), h('div', { class: 'small' }, 'Không có việc nào cần xử lý.')));
 
   const mailInfo = s.mail.configured
-    ? h('div', { class: 'alert success' }, icon('send'), h('div', { class: 'small' }, h('b', {}, 'Đã bật gửi email. '), 'Người dùng quên mật khẩu sẽ tự nhận link qua email. Nếu gửi lỗi, yêu cầu được chuyển sang tab "Quên mật khẩu".'))
-    : h('div', { class: 'alert info' }, icon('info'), h('div', { class: 'small' }, h('b', {}, 'Chưa bật gửi email. '), 'Yêu cầu quên mật khẩu sẽ chờ Admin tạo link và gửi cho người dùng. Muốn tự động gửi email: điền SMTP_HOST, MAIL_FROM... trong file .env rồi khởi động lại server.'));
+    ? h('div', { class: 'alert success' }, icon('send'), h('div', { class: 'small' }, h('b', {}, 'Đã bật gửi email. '), 'Người dùng quên mật khẩu sẽ tự nhận mã OTP qua email. Nếu gửi lỗi, yêu cầu được chuyển sang tab "Quên mật khẩu".'))
+    : h('div', { class: 'alert info' }, icon('info'), h('div', { class: 'small' }, h('b', {}, 'Chưa bật gửi email. '), 'Yêu cầu quên mật khẩu sẽ chờ Admin tạo link và gửi cho người dùng. Muốn tự động gửi mã OTP qua email: điền SMTP_HOST, MAIL_FROM... trong file .env rồi khởi động lại server.'));
 
   box.replaceChildren(
     h(
@@ -431,7 +431,8 @@ function renderResets(box, ctx) {
   }
 
   function resetRow(r) {
-    const [label, tone] = r.expired ? ['Hết hạn', 'danger'] : RESET_STATUS[r.status];
+    let [label, tone] = r.expired ? ['Hết hạn', 'danger'] : RESET_STATUS[r.status];
+    if (r.method === 'OTP' && r.status === 'ISSUED' && !r.expired) label = 'Đã gửi mã OTP';
     const isOpen = r.status === 'PENDING' || r.status === 'ISSUED';
 
     let handled = '—';

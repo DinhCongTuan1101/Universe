@@ -151,16 +151,16 @@ Kiểm tra kết nối (không cần chạy server): `npm run ai:check` – in m
 
 ## 9b. Quên mật khẩu & trang Quản trị
 
-Người dùng bấm **Quên mật khẩu?** ở trang đăng nhập và nhập email. Có 2 cách xử lý, tự chọn theo cấu hình:
+Người dùng bấm **Quên mật khẩu?** ở trang đăng nhập, nhập email rồi bấm **Gửi mã OTP**. Có 2 cách xử lý, tự chọn theo cấu hình:
 
 | Cấu hình | Điều gì xảy ra |
 |---|---|
-| **Có** `SMTP_HOST` + `MAIL_FROM` | Hệ thống tự gửi link đặt lại mật khẩu vào email. Gửi lỗi => chuyển sang cách bên dưới. |
-| **Không** có SMTP | Yêu cầu chờ trong **Quản trị → Quên mật khẩu**, các Admin nhận thông báo. Admin xác minh chủ tài khoản, bấm **Tạo link** rồi gửi link cho người dùng (Zalo, Messenger...). |
+| **Có** `SMTP_HOST` + `MAIL_FROM` | Hệ thống gửi **mã OTP 6 chữ số** vào email. Người dùng nhập mã + mật khẩu mới ngay trên trang. Gửi lỗi => chuyển sang cách bên dưới. |
+| **Không** có SMTP | Không gửi được mã. Yêu cầu chờ trong **Quản trị → Quên mật khẩu**, các Admin nhận thông báo. Admin xác minh chủ tài khoản, bấm **Tạo link** rồi gửi link cho người dùng (Zalo, Messenger...). |
 
 ```env
-APP_URL=http://localhost:3000     # địa chỉ người dùng mở web – dùng để tạo link
-PASSWORD_RESET_TTL_MINUTES=60     # thời hạn link
+APP_URL=http://localhost:3000     # địa chỉ người dùng mở web – dùng cho link do Admin tạo
+PASSWORD_RESET_TTL_MINUTES=60     # thời hạn link do Admin tạo (mã OTP luôn hết hạn sau 5 phút)
 # Gmail: bật xác minh 2 bước rồi tạo "App Password" tại https://myaccount.google.com/apppasswords
 SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
@@ -170,9 +170,12 @@ SMTP_PASS=app-password-16-ky-tu
 MAIL_FROM="UniVerse <dia-chi@gmail.com>"
 ```
 
-- Link chỉ dùng **1 lần**, có hạn; tạo link mới thì link cũ bị hủy. Database chỉ lưu SHA-256 của mã, không lưu mã gốc.
-- Đặt lại thành công => tài khoản bị **đăng xuất khỏi mọi thiết bị**.
-- API quên mật khẩu luôn trả cùng một câu, không cho biết email có tồn tại hay không. Giới hạn 5 lần / 15 phút / IP.
+- **Mã OTP**: tạo bằng `crypto.randomInt`, hết hạn sau **5 phút**, dùng **1 lần**. Database chỉ lưu HMAC-SHA256 (khóa `SESSION_SECRET` + muối riêng), không lưu mã gốc; mã không bao giờ xuất hiện trong API, log hay URL.
+- Nhập sai **5 lần** => mã bị hủy, phải gửi mã mới. Gửi lại phải chờ **60 giây**; mỗi email tối đa **5 mã / giờ**, mỗi IP tối đa 20 yêu cầu / giờ; gửi mã mới thì mã cũ bị hủy.
+- Bước nhập mã chỉ chạy trên đúng trình duyệt (phiên) đã gửi yêu cầu – không đổi được mật khẩu chỉ bằng cách biết email hay gọi thẳng API.
+- Link do Admin tạo chỉ dùng **1 lần**, có hạn; tạo link mới thì link cũ bị hủy. Database chỉ lưu SHA-256 của mã link.
+- Đặt lại thành công (bằng mã hoặc link) => tài khoản bị **đăng xuất khỏi mọi thiết bị**.
+- API quên mật khẩu luôn trả cùng một câu, không cho biết email có tồn tại hay không (email không tồn tại thì không gửi thư). Giới hạn 5 lần gửi / 15 phút / IP.
 - Admin cũng có thể tạo link cho bất kỳ ai (nút chìa khóa ở tab **Người dùng**), kể cả khi họ chưa gửi yêu cầu.
 
 Trang **Quản trị** (`/admin`, chỉ Admin) gồm: **Tổng quan** (số người dùng, đăng ký mới, đăng nhập 24 giờ, tài khoản bị khóa, số file/ghi chú/công việc/bài viết, việc cần xử lý), **Người dùng** (tìm, lọc theo vai trò/trạng thái, phân trang, đổi vai trò, khóa/mở khóa, tạo link đặt lại mật khẩu), **Quên mật khẩu**, **Hệ thống** (kết nối AI, cấu hình tiết học).

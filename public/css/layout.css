@@ -485,6 +485,21 @@
   font-size: 24px;
   margin-bottom: 6px;
 }
+/* Ô nhập mã OTP 6 chữ số (trang Quên mật khẩu) */
+.otp-input {
+  font-family: var(--mono);
+  font-size: 22px;
+  letter-spacing: 0.45em;
+  text-align: center;
+  height: 48px;
+}
+.otp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 
 @media (max-width: 1024px) {
   .content {

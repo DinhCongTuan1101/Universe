@@ -150,6 +150,7 @@ const startServer = async () => {
   }
 
   const server = app.listen(config.port, (error) => {
+    0;
     if (error) {
       const reason =
         error.code === "EADDRINUSE"

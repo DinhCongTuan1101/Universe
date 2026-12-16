@@ -474,8 +474,9 @@ test('Quên mật khẩu (chưa có email): không lộ email, Admin tạo link,
     const r = await latestReset(user.user.id);
     return r?.status === 'PENDING' ? r : null;
   });
-  // Gửi lại ngay => không tạo thêm yêu cầu (chống spam)
-  await guest.post('/api/v1/auth/forgot-password', { email: user.email });
+  // Gửi lại ngay => phải chờ, không tạo thêm yêu cầu (chống spam)
+  assert.equal((await guest.post('/api/v1/auth/forgot-password', { email: user.email })).body.code, 'OTP_RESEND_WAIT');
+  await (await client()).post('/api/v1/auth/forgot-password', { email: user.email }); // phiên khác cũng không tạo thêm
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(await prisma.passwordReset.count({ where: { userId: user.user.id } }), 1);
 
@@ -547,7 +548,7 @@ test('Quên mật khẩu: link hết hạn không dùng được; Admin hủy y�
   assert.equal((await admin.post(`/api/v1/admin/users/${user.user.id}/password-reset`, {})).status, 400);
 });
 
-test('Quên mật khẩu (đã cấu hình email): tự gửi link qua email', async (t) => {
+test('Quên mật khẩu (đã cấu hình email): tự gửi mã OTP qua email, không gửi link', async (t) => {
   if (!need(t)) return;
   const sent = [];
   useTransport({ sendMail: async (message) => sent.push(message) }); // "bưu điện" giả, không gửi thật
@@ -556,13 +557,17 @@ test('Quên mật khẩu (đã cấu hình email): tự gửi link qua email', a
     const guest = await client();
     await guest.post('/api/v1/auth/forgot-password', { email: user.email });
     const mail = await waitFor(() => sent.find((m) => m.to === user.email));
-    assert.match(mail.subject, /Đặt lại mật khẩu/);
-    const token = mail.text.match(/#token=([A-Za-z0-9_-]+)/)[1];
-    const row = await latestReset(user.user.id);
+    assert.match(mail.subject, /Mã đặt lại mật khẩu/);
+    assert.doesNotMatch(mail.text, /#token=|reset-password/, 'email chỉ chứa mã OTP, không chứa link');
+    const otp = mail.text.match(/\b(\d{6})\b/)[1];
+    const row = await waitFor(async () => {
+      const r = await latestReset(user.user.id);
+      return r?.emailed ? r : null;
+    });
     assert.equal(row.status, 'ISSUED');
-    assert.equal(row.emailed, true);
     assert.equal(row.issuedById, null);
-    assert.equal((await guest.post('/api/v1/auth/reset-password', { token, newPassword: 'QuaEmail123' })).status, 200);
+    assert.equal(row.tokenHash, null);
+    assert.equal((await guest.post('/api/v1/auth/forgot-password/reset', { otp, newPassword: 'QuaEmail123' })).status, 200);
   } finally {
     useTransport(null);
   }

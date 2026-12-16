@@ -1,8 +1,9 @@
 /** Đăng ký, đăng nhập, phiên làm việc – tầng Controller: nhận req, gọi Model, trả JSON về cho frontend. */
 import config from '../config/index.js';
 import { AuthModel } from '../models/authModel.js';
-import { PasswordResetModel } from '../models/passwordResetModel.js';
+import { PasswordResetModel, OTP_RULES } from '../models/passwordResetModel.js';
 import { getCsrfToken } from '../middlewares/csrf.js';
+import { badRequest, tooMany } from '../utils/errors.js';
 import logger from '../utils/logger.js';
 
 // express-session dùng callback. Bọc callback vào Promise để dùng được với await.
@@ -76,20 +77,79 @@ export const changePassword = async (req, res) => {
   res.status(200).json({ success: true, message: 'Đổi mật khẩu thành công', data: result });
 };
 
-// POST /api/v1/auth/forgot-password
+// ---------------------------------------------------------------- Quên mật khẩu bằng mã OTP
+// Trạng thái lưu trong PHIÊN của trình duyệt đã yêu cầu mã: { email, expiresAt, resendAt, attempts }.
+// KHÔNG lưu mã OTP trong phiên. Bước đặt mật khẩu lấy email từ phiên (không nhận email từ body)
+// => muốn đổi mật khẩu phải đi đúng 2 bước trên cùng một trình duyệt, không gọi thẳng API được.
+// Mọi thông báo chỉ dựa vào phiên này nên GIỐNG HỆT nhau dù email có tài khoản hay không.
+const secondsLeft = (time) => Math.max(0, Math.ceil((time - Date.now()) / 1000));
+
+// POST /api/v1/auth/forgot-password – bước 1: gửi mã OTP
 // Luôn trả CÙNG một câu, dù email có tồn tại hay không => không ai dò được email nào đã đăng ký.
-// Không chờ xử lý xong (gửi email có thể mất vài giây) để thời gian phản hồi cũng không để lộ gì.
+// Không chờ gửi email xong (có thể mất vài giây) để thời gian phản hồi cũng không để lộ gì.
 export const forgotPassword = (req, res) => {
-  PasswordResetModel.request(req.body.email, req.ip).catch((error) => {
+  const { email } = req.body;
+  const previous = req.session.passwordOtp;
+  // Gửi lại cho cùng email phải chờ đủ thời gian (đổi email khác thì không phải chờ – vd gõ nhầm email)
+  if (previous && previous.email === email && previous.resendAt > Date.now()) {
+    const wait = secondsLeft(previous.resendAt);
+    return res.status(429).json({
+      success: false,
+      message: `Vui lòng chờ ${wait} giây trước khi gửi lại mã.`,
+      data: { resendAfterSec: wait, expiresInSec: secondsLeft(previous.expiresAt) },
+      code: 'OTP_RESEND_WAIT',
+    });
+  }
+
+  const now = Date.now();
+  req.session.passwordOtp = {
+    email,
+    expiresAt: now + OTP_RULES.ttlMinutes * 60 * 1000,
+    resendAt: now + OTP_RULES.resendSeconds * 1000,
+    attempts: 0,
+  };
+  PasswordResetModel.request(email, req.ip).catch((error) => {
     logger.error('Lỗi xử lý yêu cầu quên mật khẩu', { error: error.message });
   });
   res.status(200).json({
     success: true,
-    message: 'Nếu email đã được đăng ký, bạn sẽ nhận được link đặt lại mật khẩu qua email hoặc được quản trị viên liên hệ hỗ trợ.',
-    data: null,
+    message: `Nếu email đã được đăng ký, mã OTP ${OTP_RULES.digits} chữ số đã được gửi tới email đó. Mã có hiệu lực ${OTP_RULES.ttlMinutes} phút.`,
+    data: { expiresInSec: OTP_RULES.ttlMinutes * 60, resendAfterSec: OTP_RULES.resendSeconds, digits: OTP_RULES.digits },
   });
 };
 
+// POST /api/v1/auth/forgot-password/reset – bước 2: nhập mã OTP + mật khẩu mới
+export const resetPasswordWithOtp = async (req, res) => {
+  const state = req.session.passwordOtp;
+  if (!state?.email) {
+    throw badRequest('Phiên đặt lại mật khẩu không còn. Hãy nhập email và gửi mã OTP lại.', { code: 'OTP_SESSION_MISSING' });
+  }
+  if (state.expiresAt <= Date.now()) {
+    throw badRequest('Mã OTP đã hết hạn. Hãy bấm "Gửi lại mã" để nhận mã mới.', { code: 'OTP_EXPIRED' });
+  }
+  if (state.attempts >= OTP_RULES.maxAttempts) {
+    throw tooMany('Bạn đã nhập sai quá nhiều lần nên mã này đã bị khóa. Hãy gửi lại mã mới.', { code: 'OTP_LOCKED' });
+  }
+
+  // Luôn băm mật khẩu trước (cả khi email không tồn tại) để thời gian phản hồi như nhau
+  const passwordHash = await AuthModel.hashPassword(req.body.newPassword);
+  const result = await PasswordResetModel.resetWithOtp(state.email, req.body.otp, passwordHash);
+  if (!result.ok) {
+    state.attempts += 1;
+    const left = OTP_RULES.maxAttempts - state.attempts;
+    if (left <= 0) {
+      throw tooMany('Bạn đã nhập sai quá nhiều lần nên mã này đã bị khóa. Hãy gửi lại mã mới.', { code: 'OTP_LOCKED' });
+    }
+    throw badRequest(`Mã OTP không đúng hoặc không còn hiệu lực. Còn ${left} lần thử.`, { code: 'OTP_INVALID' });
+  }
+
+  // Thành công: mọi phiên đăng nhập của tài khoản đã bị thu hồi => hủy luôn phiên này và cookie
+  await destroySession(req);
+  res.clearCookie(config.session.cookieName, { httpOnly: true, sameSite: 'lax', secure: config.isProd });
+  res.status(200).json({ success: true, message: 'Đã đặt mật khẩu mới. Tài khoản đã được đăng xuất khỏi mọi thiết bị, hãy đăng nhập lại.', data: null });
+};
+
+// ---------------------------------------------------------------- Link đặt lại do Admin tạo (kênh hỗ trợ)
 // POST /api/v1/auth/reset-password/check – link còn dùng được không?
 export const checkResetToken = async (req, res) => {
   const info = await PasswordResetModel.check(req.body.token);

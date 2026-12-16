@@ -8,11 +8,12 @@ const BASE = '/api/v1';
 let csrfToken = null;
 
 export class ApiError extends Error {
-  constructor(status, message, { code, details } = {}) {
+  constructor(status, message, { code, details, data } = {}) {
     super(message);
     this.status = status;
     this.code = code;
     this.details = details;
+    this.data = data; // dữ liệu kèm theo lỗi (vd số giây phải chờ), nếu server có gửi
   }
 }
 
@@ -68,7 +69,7 @@ export async function request(method, path, { body, query, signal, raw = false, 
       return request(method, path, { body, query, signal, raw, retry: false });
     }
     if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new CustomEvent('auth:expired'));
-    throw new ApiError(res.status, data?.message || `Lỗi ${res.status}`, { code: data?.code, details: data?.details });
+    throw new ApiError(res.status, data?.message || `Lỗi ${res.status}`, { code: data?.code, details: data?.details, data: data?.data ?? null });
   }
   return data ? { data: data.data, message: data.message, meta: data.meta } : { data: null };
 }

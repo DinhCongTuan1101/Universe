@@ -30,6 +30,14 @@ const resetToken = z.string().trim().regex(/^[A-Za-z0-9_-]{32,128}$/, 'Link đ�
 
 export const validateForgotPassword = validate({ body: z.object({ email }) });
 
+// Bước 2 quên mật khẩu: mã OTP 6 chữ số + mật khẩu mới. KHÔNG nhận email – email lấy từ phiên đã yêu cầu mã.
+export const validateOtpReset = validate({
+  body: z.object({
+    otp: z.string().trim().regex(/^\d{6}$/, 'Mã OTP gồm đúng 6 chữ số'),
+    newPassword: password,
+  }),
+});
+
 export const validateResetToken = validate({ body: z.object({ token: resetToken }) });
 
 export const validateResetPassword = validate({
