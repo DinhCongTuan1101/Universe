@@ -225,8 +225,9 @@ export function mount(container) {
       const items = r.questions.map((qq) => ({ qq, cb: h('input', { type: 'checkbox', checked: true }) }));
       const untagged = r.questions.filter((qq) => !String(qq.topic || '').trim()).length;
       out.replaceChildren(
-        h('div', { class: 'section-title mt-16' }, `Xem trước ${r.questions.length} câu${r.discarded ? ` (loại ${r.discarded} câu không hợp lệ)` : ''}`),
-        h('p', { class: 'small muted mb-8' }, r.note),
+        h('div', { class: 'section-title mt-16' }, `Xem trước ${r.questions.length}/${r.requested} câu${r.discarded ? ` (loại ${r.discarded} câu không hợp lệ, trùng hoặc thừa)` : ''}`),
+        // Nhận ít hơn số câu yêu cầu => ghi chú (có lý do) hiện dạng cảnh báo
+        r.questions.length < r.requested ? h('div', { class: 'alert warning mb-8' }, icon('alert'), r.note) : h('p', { class: 'small muted mb-8' }, r.note),
         // Câu thiếu chủ đề không được tính khi thống kê chủ đề cần ôn
         ...(untagged ? [h('div', { class: 'alert warning mb-8' }, icon('alert'), `${untagged} câu chưa có chủ đề – sau khi lưu, hãy gắn chủ đề để UniVerse biết chủ đề nào cần ôn.`)] : []),
         ...items.map(({ qq, cb }, i) => h('div', { class: 'card card-pad mb-8 row', style: { alignItems: 'flex-start' } }, cb, h('div', { class: 'grow' }, questionPreview(qq, i), generatedSourceLine(qq.source)))),

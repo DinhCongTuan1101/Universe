@@ -20,11 +20,18 @@ const QUIZ_JSON = `Trả về JSON đúng định dạng:
 Quy tắc: SINGLE có đúng 1 đáp án đúng, 4 lựa chọn a–d; MULTIPLE có ≥2 đáp án đúng; TRUE_FALSE không có options và correctAnswer là true/false; SHORT không có options và correctAnswer là mảng các đáp án chấp nhận (ngắn gọn).
 Mỗi câu BẮT BUỘC có "topic" (2–5 từ, lấy từ nội dung tài liệu); các câu cùng nội dung dùng CÙNG MỘT tên topic để thống kê được chủ đề còn yếu.`;
 
-function quizPrompt({ count, types, difficulty, chapter }) {
+/**
+ * Prompt sinh câu hỏi. Khi server chia thành nhiều lô: count là số câu CỦA LÔ NÀY,
+ * avoid là nội dung các câu đã có ở lô trước (để AI không hỏi lặp lại).
+ */
+function quizPrompt({ count, types, difficulty, chapter, avoid = [] }) {
+  const avoidText = avoid.length
+    ? `\nĐÃ CÓ các câu hỏi dưới đây – KHÔNG lặp lại hay diễn đạt lại chúng, hãy hỏi ý khác của nội dung:\n${avoid.map((q) => `- ${q}`).join('\n')}`
+    : '';
   return `${BASE}
-Nhiệm vụ: tạo ${count} câu hỏi ôn tập từ nội dung được cung cấp.
+Nhiệm vụ: tạo ĐÚNG ${count} câu hỏi ôn tập từ nội dung được cung cấp (mảng "questions" có đúng ${count} phần tử).
 Dạng câu hỏi cho phép: ${types.join(', ')}. Độ khó: ${difficulty}.${chapter ? ` Tập trung vào chương/chủ đề: ${chapter}.` : ''}
-Câu hỏi phải bám sát nội dung, không hỏi ngoài tài liệu.
+Câu hỏi phải bám sát nội dung, không hỏi ngoài tài liệu. Giải thích ngắn gọn (1–2 câu) để không vượt giới hạn độ dài.${avoidText}
 ${QUIZ_JSON}`;
 }
 

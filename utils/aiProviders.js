@@ -1,6 +1,6 @@
 /**
  * AI Provider Adapter – mỗi provider cài đặt cùng giao diện:
- *   chat({ system, messages:[{role:'user'|'assistant', content}], maxTokens, json, signal }) => { text, model, usage }
+ *   chat({ system, messages:[{role:'user'|'assistant', content}], maxTokens, json, signal }) => { text, model, usage, truncated }
  *   embed({ texts, signal }) => { vectors: number[][], model, usage }
  *   listModels({ signal }) => string[]   (dùng cho "npm run ai:check" / nút kiểm tra kết nối)
  * Gọi REST bằng fetch có sẵn của Node – không cần SDK. API key chỉ tồn tại phía server.
@@ -125,7 +125,8 @@ function openai({ apiKey, chatModel, embeddingModel }) {
       if (choice?.message?.refusal) throw new ProviderError('AI từ chối trả lời yêu cầu này', { code: 'AI_BLOCKED', status: 422 });
       const u = data?.usage || {};
       const usage = { promptTokens: u.prompt_tokens ?? null, completionTokens: u.completion_tokens ?? null, totalTokens: u.total_tokens ?? null };
-      return { text, model: data?.model || model, usage };
+      // truncated: đã có chữ nhưng bị cắt vì hết token (finish_reason "length") – aiModel dùng để báo đúng lỗi khi cần JSON
+      return { text, model: data?.model || model, usage, truncated: choice?.finish_reason === 'length' };
     },
     async embed({ texts, signal }) {
       const data = await requestJson(`${base}/embeddings`, { headers, body: { model: embeddingModel, input: texts }, signal });
@@ -226,7 +227,8 @@ function gemini({ apiKey, chatModel, embeddingModel }) {
       const u = data?.usageMetadata || {};
       const completionTokens = (u.candidatesTokenCount ?? 0) + (u.thoughtsTokenCount ?? 0) || null;
       const usage = { promptTokens: u.promptTokenCount ?? null, completionTokens, totalTokens: u.totalTokenCount ?? null };
-      return { text, model: data?.modelVersion || model, usage };
+      // truncated: đã có chữ nhưng bị cắt vì hết token (MAX_TOKENS) – aiModel dùng để báo đúng lỗi khi cần JSON
+      return { text, model: data?.modelVersion || model, usage, truncated: candidate?.finishReason === 'MAX_TOKENS' };
     },
     async embed({ texts, signal }) {
       const modelName = `models/${String(embeddingModel).replace(/^models\//, '')}`;

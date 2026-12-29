@@ -286,10 +286,20 @@ async function complete(
   }
 }
 
-/** Gọi AI và phân tích kết quả JSON. */
+/**
+ * Gọi AI và phân tích kết quả JSON.
+ * Phản hồi bị cắt vì hết token (truncated) => chỉ nhận khi JSON vẫn đầy đủ, KHÔNG cắt ghép phần dở;
+ * không đọc được => AI_MAX_TOKENS (khác AI_BAD_JSON: JSON hỏng dù AI đã trả lời xong).
+ */
 async function completeJson(userId, feature, input) {
   const result = await complete(userId, feature, { ...input, json: true });
-  const data = parseJsonLoose(result.text);
+  const data = result.truncated ? parseJsonStrict(result.text) : parseJsonLoose(result.text);
+  if (data === undefined && result.truncated)
+    throw new ApiError(
+      502,
+      "AI dùng hết giới hạn token khi đang trả lời nên dữ liệu bị cắt dở; chưa có gì được tạo hoặc lưu. Hãy giảm số lượng yêu cầu hoặc thử lại.",
+      { code: "AI_MAX_TOKENS" },
+    );
   if (data === undefined)
     throw new ApiError(
       502,
@@ -299,11 +309,24 @@ async function completeJson(userId, feature, input) {
   return { ...result, data };
 }
 
-function parseJsonLoose(text) {
-  const cleaned = String(text)
+function stripCodeFence(text) {
+  return String(text)
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/```\s*$/, "");
+}
+
+/** Chỉ đọc JSON đầy đủ (bỏ khung ```json nếu có); không đọc được => undefined. */
+function parseJsonStrict(text) {
+  try {
+    return JSON.parse(stripCodeFence(text));
+  } catch {
+    return undefined;
+  }
+}
+
+function parseJsonLoose(text) {
+  const cleaned = stripCodeFence(text);
   try {
     return JSON.parse(cleaned);
   } catch {

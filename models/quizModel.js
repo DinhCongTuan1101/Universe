@@ -14,7 +14,7 @@ import { NoteModel } from './noteModel.js';
 import { StudyModel } from './studyModel.js';
 import config from '../config/index.js';
 import { isCorrect, validateQuestion, sanitizeGenerated } from '../utils/quizGrading.js';
-import { notFound, badRequest, unprocessable } from '../utils/errors.js';
+import { ApiError, notFound, badRequest, unprocessable } from '../utils/errors.js';
 
 async function ownSet(userId, id) {
   const s = await prisma.quizSet.findFirst({ where: { id, userId, deletedAt: null } });
@@ -329,33 +329,131 @@ async function loadGenerateSource(userId, { fileId, noteId, text, chapter }) {
   return { label: 'Nội dung', source: text || '' };
 }
 
+// Ước lượng token đầu ra cho MỘT câu (tiếng Việt tốn nhiều token; câu nhiều đáp án + giải thích là dài nhất)
+const QUESTION_TOKENS = { SINGLE: 230, MULTIPLE: 280, TRUE_FALSE: 140, SHORT: 170 };
+// Phần dư mỗi lần gọi: khung JSON + phần "suy nghĩ" ngắn của model (cũng tính vào giới hạn token đầu ra)
+const RESPONSE_RESERVE_TOKENS = 400;
+// Số lần gọi thêm ngoài kế hoạch (chia nhỏ lô bị cắt / bù câu bị loại) và trần tuyệt đối cho một lần bấm "Sinh câu hỏi"
+const EXTRA_GENERATE_CALLS = 3;
+const MAX_GENERATE_CALLS = 12;
+// Gửi kèm tối đa bấy nhiêu câu đã có (mỗi câu cắt ngắn) để AI không hỏi lặp ở lô sau
+const AVOID_LIMIT = 40;
+const AVOID_CHARS = 140;
+
+/** Số câu tối đa cho một lần gọi AI để vừa giới hạn AI_MAX_OUTPUT_TOKENS (tính theo dạng câu tốn token nhất). */
+function questionsPerCall(types) {
+  const perQuestion = Math.max(...types.map((type) => QUESTION_TOKENS[type] || QUESTION_TOKENS.MULTIPLE));
+  return Math.max(1, Math.floor((config.ai.maxOutputTokens - RESPONSE_RESERVE_TOKENS) / perQuestion));
+}
+
+/** Khóa so trùng: chữ thường, bỏ dấu câu và khoảng trắng thừa. */
+function questionKey(question) {
+  return question.content.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+/** Nội dung ngắn của các câu đã có – gửi cho AI ở lô sau để tránh lặp. */
+function avoidList(questions) {
+  return questions.slice(-AVOID_LIMIT).map((q) => q.content.replace(/\s+/g, ' ').slice(0, AVOID_CHARS));
+}
+
+// Lý do thiếu câu khi đã có một phần kết quả (không dùng nguyên thông báo lỗi vì chúng nói "chưa có gì được tạo")
+const SHORTFALL_REASONS = {
+  AI_MAX_TOKENS: 'phần còn lại bị cắt vì AI dùng hết giới hạn token, kể cả sau khi đã chia nhỏ',
+  AI_BAD_JSON: 'một lần gọi AI sau trả dữ liệu sai định dạng',
+  AI_DAILY_LIMIT: 'bạn đã dùng hết lượt AI hôm nay',
+  AI_OVERLOADED: 'AI đang quá tải ở lần gọi sau',
+  AI_PROVIDER_RATE_LIMIT: 'dịch vụ AI đang giới hạn tần suất',
+  AI_TIMEOUT: 'AI phản hồi quá lâu ở lần gọi sau',
+};
+
+function generateNote({ count, total, stopError, stalled, calls }) {
+  const parts = [];
+  if (total < count) {
+    let reason;
+    if (stopError) reason = SHORTFALL_REASONS[stopError.code] || `lần gọi AI sau gặp lỗi (${stopError.code || 'AI_ERROR'})`;
+    else if (stalled) reason = 'AI không tạo thêm được câu hợp lệ, không trùng lặp từ nội dung này (nội dung hoặc chủ đề có thể quá hẹp)';
+    else reason = `đã đạt giới hạn ${calls} lần gọi AI cho một lần sinh`;
+    parts.push(`Chỉ nhận được ${total}/${count} câu hợp lệ: ${reason}.`);
+  }
+  if (calls > 1) parts.push(`Đã dùng ${calls} lượt AI.`);
+  parts.push('Hãy xem lại, chỉnh sửa rồi bấm Lưu. Câu hỏi chưa được lưu.');
+  return parts.join(' ');
+}
+
+/**
+ * Sinh câu hỏi (xem trước, CHƯA lưu). Nguồn được tải một lần; nhiều câu => server chia thành các lô
+ * vừa giới hạn token đầu ra, mỗi lô một lần gọi AI (một lượt AI). Lô bị cắt vì hết token => chia đôi và gọi lại
+ * (trong giới hạn số lần gọi). Lỗi khác (JSON hỏng, quá tải sau khi đã thử lại, hết hạn mức...) => dừng ngay,
+ * giữ các câu hợp lệ đã nhận; chưa nhận được câu nào thì báo đúng lỗi đó.
+ */
 async function generate(userId, { fileId, noteId, text, count, types, difficulty, chapter }) {
   AiModel.ensureConfigured();
   const { label, source } = await loadGenerateSource(userId, { fileId, noteId, text, chapter });
   if (source.trim().length < 50) throw badRequest('Nội dung quá ngắn để tạo câu hỏi');
+  const messages = [{ role: 'user', content: `${label}:\n\n${source}` }];
 
-  const { data } = await AiModel.completeJson(userId, 'quiz.generate', {
-    system: aiPrompts.quizPrompt({ count, types, difficulty, chapter }),
-    messages: [{ role: 'user', content: `${label}:\n\n${source}` }],
-    maxTokens: Math.min(config.ai.maxOutputTokens, 400 + count * 220),
-  });
+  // Chia đều: 15 câu, tối đa 5 câu/lần => 3 lô × 5 câu
+  let batchSize = Math.ceil(count / Math.ceil(count / questionsPerCall(types)));
+  const maxCalls = Math.min(Math.ceil(count / batchSize) + EXTRA_GENERATE_CALLS, MAX_GENERATE_CALLS);
 
-  // Không tin dữ liệu AI: làm sạch từng câu, bỏ câu sai định dạng hoặc sai loại đã chọn
-  const raw = Array.isArray(data?.questions) ? data.questions : [];
   const questions = [];
-  for (const item of raw) {
-    if (questions.length >= count) break;
-    const question = sanitizeGenerated(item);
-    if (question && types.includes(question.type)) questions.push(question);
+  const seen = new Set();
+  let received = 0;
+  let calls = 0;
+  let stopError = null;
+  let stalled = false;
+  while (questions.length < count && calls < maxCalls) {
+    const size = Math.min(batchSize, count - questions.length);
+    calls += 1;
+    let data;
+    try {
+      ({ data } = await AiModel.completeJson(userId, 'quiz.generate', {
+        system: aiPrompts.quizPrompt({ count: size, types, difficulty, chapter, avoid: avoidList(questions) }),
+        messages,
+        maxTokens: config.ai.maxOutputTokens,
+      }));
+    } catch (err) {
+      if (!(err instanceof ApiError)) throw err;
+      stopError = err;
+      // Bị cắt vì hết token => lô sau nhỏ bằng một nửa; lô 1 câu vẫn bị cắt => không chia được nữa, dừng
+      if (err.code === 'AI_MAX_TOKENS' && size > 1) {
+        batchSize = Math.ceil(size / 2);
+        continue;
+      }
+      break;
+    }
+    stopError = null;
+
+    // Không tin dữ liệu AI: làm sạch từng câu, bỏ câu sai định dạng, sai loại đã chọn hoặc trùng câu đã có
+    const raw = Array.isArray(data?.questions) ? data.questions : [];
+    received += raw.length;
+    let added = 0;
+    for (const item of raw) {
+      if (questions.length >= count) break;
+      const question = sanitizeGenerated(item);
+      if (!question || !types.includes(question.type)) continue;
+      const key = questionKey(question);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      questions.push(question);
+      added += 1;
+    }
+    // Lô không thêm được câu mới nào => gọi tiếp cũng khó khá hơn, dừng để không tốn lượt AI
+    if (!added) {
+      stalled = true;
+      break;
+    }
   }
+  if (!questions.length && stopError) throw stopError;
+
   // Sinh từ tài liệu => dò nguồn cho từng câu (người dùng xem trước nguồn trước khi lưu)
   const preview = fileId ? await matchQuestionSources(fileId, questions) : questions;
   return {
     questions: preview,
     requested: count,
-    received: raw.length,
-    discarded: raw.length - questions.length,
-    note: 'Hãy xem lại, chỉnh sửa rồi bấm Lưu. Câu hỏi chưa được lưu.',
+    received,
+    discarded: received - questions.length,
+    note: generateNote({ count, total: questions.length, stopError, stalled, calls }),
   };
 }
 

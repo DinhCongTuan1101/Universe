@@ -1,4 +1,5 @@
-import { h, icon, btn, avatar } from '../core/dom.js';
+// mountChildren: xóa con cũ rồi thêm con mới, BỎ QUA null (replaceChildren của trình duyệt in null thành chữ "null")
+import { h, icon, btn, avatar, mount as mountChildren } from '../core/dom.js';
 import { api, download } from '../core/api.js';
 import { navigate, query, setQuery } from '../core/router.js';
 import { store } from '../core/store.js';
@@ -34,7 +35,8 @@ export function mount(container, { params }) {
     ];
     const tabs = h('div', { class: 'tabs mb-16' }, tabsDef.map(([v, l, ic]) => h('button', { class: `tab ${tab === v ? 'active' : ''}`, onclick: () => ((tab = v), setQuery({ tab: v }), render()) }, icon(ic), l)));
     const content = h('div', {}, skeleton(5));
-    container.replaceChildren(
+    mountChildren(
+      container,
       h('div', { class: 'breadcrumb' }, h('a', { href: '/groups' }, 'UniGroup'), h('span', { class: 'sep' }, '/'), h('span', {}, g.name)),
       h(
         'div',
@@ -423,7 +425,8 @@ export function mount(container, { params }) {
 
   // ---------------------------------------------------------------- Members
   function renderMembers(box) {
-    box.replaceChildren(
+    mountChildren(
+      box,
       h(
         'div',
         { class: 'card' },
@@ -517,7 +520,8 @@ export function mount(container, { params }) {
         try {
           const r = await api.post(`/groups/${gid}/ai/plan`, { goal: goal.value.trim() });
           const items = r.tasks.map((t) => ({ t, cb: h('input', { type: 'checkbox', checked: true }), who: select([{ value: '', label: 'Chưa giao' }, ...g.members.map((mm) => ({ value: mm.user.id, label: mm.user.fullName }))], t.assigneeId || '', { size: 'sm', style: { width: '170px' } }) }));
-          out.replaceChildren(
+          mountChildren(
+            out,
             r.plan ? h('div', { class: 'card card-pad mt-16' }, renderMarkdown(r.plan)) : null,
             h('div', { class: 'section-title mt-16' }, 'Nhiệm vụ đề xuất'),
             ...items.map(({ t, cb, who }) => h('div', { class: 'row mb-8', style: { alignItems: 'flex-start' } }, cb, h('div', { class: 'grow' }, h('div', { class: 'bold small' }, t.title, t.dueInDays != null ? h('span', { class: 'tiny muted' }, ` · hạn ${t.dueInDays} ngày`) : null), t.description ? h('div', { class: 'tiny muted' }, t.description) : null), who)),

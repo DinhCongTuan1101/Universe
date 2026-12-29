@@ -75,3 +75,26 @@ test('Phân loại lỗi provider: quá tải, giới hạn tần suất, API ke
   };
   await assert.rejects(chat('gemini-2.5-flash'), { code: 'AI_NETWORK', status: 502 });
 });
+
+test('Hết token: có chữ nhưng bị cắt => truncated = true; không chữ => AI_MAX_TOKENS như cũ', async () => {
+  const cut = '{"questions":[{"type":"MULTIPLE","content":"Câu bị cắt';
+  // Gemini
+  fakeFetch([{ body: { candidates: [{ content: { parts: [{ text: cut }] }, finishReason: 'MAX_TOKENS' }], usageMetadata: {} } }]);
+  let result = await chat('gemini-2.5-flash');
+  assert.equal(result.text, cut, 'giữ nguyên văn bản (chat văn bản vẫn dùng được)');
+  assert.equal(result.truncated, true);
+  fakeFetch([{ body: ok }]);
+  assert.equal((await chat('gemini-2.5-flash')).truncated, false);
+  fakeFetch([{ body: { candidates: [{ content: { parts: [{ text: '' }] }, finishReason: 'MAX_TOKENS' }] } }]);
+  await assert.rejects(chat('gemini-2.5-flash'), { code: 'AI_MAX_TOKENS' });
+
+  // OpenAI
+  const openaiChat = () => createProvider({ provider: 'openai', apiKey: 'khoa-gia', chatModel: 'gpt-4o-mini', embeddingModel: 'x' }).chat({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 100, json: true });
+  fakeFetch([{ body: { choices: [{ message: { content: cut }, finish_reason: 'length' }], usage: {} } }]);
+  result = await openaiChat();
+  assert.equal(result.truncated, true);
+  fakeFetch([{ body: { choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }], usage: {} } }]);
+  assert.equal((await openaiChat()).truncated, false);
+  fakeFetch([{ body: { choices: [{ message: { content: '' }, finish_reason: 'length' }], usage: {} } }]);
+  await assert.rejects(openaiChat(), { code: 'AI_MAX_TOKENS' });
+});

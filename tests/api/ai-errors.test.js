@@ -100,3 +100,14 @@ test('Lỗi AI 5: hỏi UniAI khi AI quá tải => không lưu câu hỏi, cuộ
   assert.equal(usage.errorCode, 'AI_OVERLOADED');
   mockAi.failures = [];
 });
+
+test('Lỗi AI 6: chat văn bản bị cắt vì hết token => vẫn trả phần đã nhận như trước, không thử lại', async (t) => {
+  if (!need(t)) return;
+  const conv = await A.post('/api/v1/ai/conversations', {});
+  mockAi.reply = { text: 'Định tuyến là quá trình chọn đường đi cho gói', finishReason: 'MAX_TOKENS' };
+  const before = mockAi.calls.length;
+  const r = await A.post(`/api/v1/ai/conversations/${conv.body.data.id}/messages`, { content: 'Định tuyến là gì?' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.data.assistantMessage.content, 'Định tuyến là quá trình chọn đường đi cho gói');
+  assert.equal(mockAi.calls.length - before, 1);
+});
