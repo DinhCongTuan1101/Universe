@@ -14,6 +14,7 @@ import {
   deleteSubject,
   getMeetings,
   getTaskSessions,
+  getUnscheduledReviews,
   getMeetingById,
   updateMeeting,
   deleteMeeting,
@@ -39,6 +40,7 @@ import {
   validateUpdateSubject,
   validateCheckSubjectConflicts,
   validateMeetingList,
+  validateUnscheduledReviews,
   validateUpdateMeeting,
   validateRevalidateImport,
   validateConfirmImport,
@@ -67,6 +69,7 @@ router.delete('/subjects/:id', validateId, deleteSubject);
 // Buổi học cụ thể theo ngày
 router.get('/meetings', validateMeetingList, getMeetings);
 router.get('/task-sessions', validateMeetingList, getTaskSessions); // phiên task đã xếp giờ (không phải buổi học)
+router.get('/unscheduled-reviews', validateUnscheduledReviews, getUnscheduledReviews); // task ôn chưa xếp giờ
 router.get('/meetings/:id', validateId, getMeetingById);
 router.patch('/meetings/:id', validateUpdateMeeting, updateMeeting);
 router.delete('/meetings/:id', validateId, deleteMeeting); // xóa đúng một buổi theo ngày

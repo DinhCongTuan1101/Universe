@@ -3,8 +3,9 @@
  * Tầng Model: đọc MySQL và áp dụng quy tắc, KHÔNG chứa req, res.
  *
  * Nguyên tắc: KHÔNG đoán giờ học từ số tiết. Buổi học chỉ được tính là "bận" khi giờ của tiết
- * đã được cấu hình (bảng ClassPeriod). Nếu trong khoảng ngày có buổi học dùng tiết chưa có giờ
- * => không đề xuất khung giờ nào, chỉ giải thích lý do.
+ * đã được cấu hình (bảng ClassPeriod). Ngày nào có buổi học dùng tiết chưa có giờ => KHÔNG đề xuất
+ * và KHÔNG cho lưu phiên vào ngày đó (không kiểm tra được trùng lịch). Các ngày khác vẫn tìm bình thường;
+ * chỉ khi MỌI ngày trong khoảng đều thiếu dữ liệu mới báo MISSING_PERIOD_TIMES.
  */
 import prisma from "../config/database.js";
 import { toDbDate, fromDbDate } from "../utils/dates.js";
@@ -43,17 +44,22 @@ function addBusy(busyByDate, date, item) {
 
 /**
  * Đánh dấu bận cho từng buổi học (cộng thêm thời gian nghỉ/di chuyển hai đầu).
- * Buổi học dùng tiết chưa có giờ thì KHÔNG đoán giờ: bỏ qua và ghi lại số tiết còn thiếu.
- * @returns {Set<number>} các số tiết chưa cấu hình giờ
+ * Buổi học dùng tiết chưa có giờ thì KHÔNG đoán giờ: bỏ qua, ghi lại số tiết còn thiếu và NGÀY đó
+ * (ngày không kiểm tra được trùng lịch).
+ * @returns {{ missingPeriods: Set<number>, missingDates: Set<string> }}
  */
 function addMeetingsBusy(busyByDate, meetings, periodTimes) {
   const missingPeriods = new Set();
+  const missingDates = new Set();
   for (const meeting of meetings) {
     const start = periodTimes[meeting.startPeriod]?.start;
     const end = periodTimes[meeting.endPeriod]?.end;
     if (start === undefined) missingPeriods.add(meeting.startPeriod);
     if (end === undefined) missingPeriods.add(meeting.endPeriod);
-    if (start === undefined || end === undefined) continue;
+    if (start === undefined || end === undefined) {
+      missingDates.add(fromDbDate(meeting.date));
+      continue;
+    }
 
     addBusy(busyByDate, fromDbDate(meeting.date), {
       kind: "class",
@@ -62,7 +68,7 @@ function addMeetingsBusy(busyByDate, meetings, periodTimes) {
       label: `buổi học ${meeting.subject.name} (${minutesToTime(start)}–${minutesToTime(end)})`,
     });
   }
-  return missingPeriods;
+  return { missingPeriods, missingDates };
 }
 
 /**
@@ -134,7 +140,7 @@ async function loadCalendar(
   ]);
 
   const busyByDate = new Map();
-  const missingPeriods = addMeetingsBusy(busyByDate, meetings, periodTimes);
+  const { missingPeriods, missingDates } = addMeetingsBusy(busyByDate, meetings, periodTimes);
 
   let scheduledCount = 0;
   let deadlineCount = 0;
@@ -159,6 +165,7 @@ async function loadCalendar(
     busyByDate,
     meetingCount: meetings.length,
     missingPeriods: [...missingPeriods].sort((a, b) => a - b),
+    missingDates: [...missingDates].sort(), // ngày có buổi học chưa xác định giờ => không xếp phiên vào ngày này
     scheduledCount,
     deadlineCount,
     periodInfo: {
@@ -194,16 +201,19 @@ async function getFreeSlots(
     deadlineCount: calendar.deadlineCount,
     periodInfo: calendar.periodInfo,
     missingPeriods: calendar.missingPeriods,
+    blockedDates: calendar.missingDates,
     notes: [],
   };
 
-  if (calendar.missingPeriods.length) {
-    result.status = "MISSING_PERIOD_TIMES";
-    result.notes.push(
-      `Có ${calendar.meetingCount} buổi học trong khoảng này nhưng tiết ${calendar.missingPeriods.join(", ")} chưa có giờ bắt đầu/kết thúc. ` +
-        "UniVerse không đoán giờ học từ số tiết nên chưa thể tìm giờ trống. Quản trị viên nhập giờ tại Quản trị → Cấu hình tiết học.",
-    );
-    return result;
+  const blocked = new Set(calendar.missingDates);
+  if (blocked.size) {
+    // Mọi ngày trong khoảng đều có buổi học chưa xác định giờ => không còn ngày nào kiểm tra được
+    if (blocked.size >= days) {
+      result.status = "MISSING_PERIOD_TIMES";
+      result.notes.push(missingTimesNote(calendar.missingPeriods, "chưa thể tìm giờ trống"));
+      return result;
+    }
+    result.notes.push(blockedDatesNote(calendar.missingDates, calendar.missingPeriods));
   }
   if (!calendar.meetingCount) {
     result.notes.push(
@@ -216,6 +226,7 @@ async function getFreeSlots(
   const endLimit = timeToMinutes(windowEnd);
   for (let i = 0; i < days && result.slots.length < MAX_SLOTS; i++) {
     const date = addDays(today, i);
+    if (blocked.has(date)) continue; // không biết giờ học ngày này => không đề xuất phiên có nguy cơ trùng
     // Hôm nay: chỉ đề xuất từ (giờ hiện tại + LEAD_MIN) trở đi
     let earliest = 0;
     if (date === nowParts.date) earliest = nowParts.minutes + LEAD_MIN;
@@ -248,6 +259,24 @@ async function getFreeSlots(
   return result;
 }
 
+/** Thông báo khi thiếu giờ tiết học (dùng chung cho tìm giờ trống và xếp phiên làm). */
+function missingTimesNote(missingPeriods, consequence) {
+  return (
+    `Có buổi học dùng tiết ${missingPeriods.join(", ")} nhưng tiết này chưa có giờ bắt đầu/kết thúc. ` +
+    `UniVerse không đoán giờ học từ số tiết nên ${consequence}. Quản trị viên nhập giờ tại Quản trị → Cấu hình tiết học; ` +
+    "trong lúc chờ, bạn vẫn có thể tạo task chưa xếp giờ (hoặc chỉ đặt hạn ôn)."
+  );
+}
+
+/** Ghi chú các ngày bị bỏ qua vì có buổi học chưa xác định giờ. */
+function blockedDatesNote(dates, missingPeriods) {
+  const shown = dates.slice(0, 7).join(", ") + (dates.length > 7 ? ` và ${dates.length - 7} ngày khác` : "");
+  return (
+    `Bỏ qua ${dates.length} ngày có buổi học dùng tiết ${missingPeriods.join(", ")} chưa có giờ (${shown}): ` +
+    "UniVerse không đoán giờ học nên không xếp phiên vào những ngày này. Các ngày khác vẫn được kiểm tra trùng lịch đầy đủ."
+  );
+}
+
 /**
  * Kiểm tra một khung giờ còn trống không (dùng ngay trước khi lưu phiên ôn).
  * @returns {Promise<{ free: boolean, reason?: string }>}
@@ -274,7 +303,7 @@ async function checkSlot(
   if (calendar.missingPeriods.length) {
     return {
       free: false,
-      reason: `Ngày ${start.date} có buổi học dùng tiết chưa cấu hình giờ – không kiểm tra được giờ trống`,
+      reason: `Ngày ${start.date} có buổi học dùng tiết chưa cấu hình giờ – không kiểm tra được trùng lịch, hãy chọn ngày khác`,
     };
   }
   const busyItems = calendar.busyByDate.get(start.date) || [];
@@ -288,4 +317,4 @@ async function checkSlot(
   return { free: true };
 }
 
-export const FreeTimeModel = { getFreeSlots, checkSlot, loadCalendar, LEAD_MIN };
+export const FreeTimeModel = { getFreeSlots, checkSlot, loadCalendar, missingTimesNote, blockedDatesNote, LEAD_MIN };

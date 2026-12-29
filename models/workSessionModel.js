@@ -9,7 +9,8 @@
  *  - Tránh buổi học (cộng thời gian nghỉ/di chuyển) và các phiên đã xếp giờ.
  *  - Hạn chót của việc KHÁC không chiếm thời gian nên không bị coi là giờ bận; việc nào có hạn sớm hơn
  *    mà chưa có phiên làm được liệt kê để người dùng cân nhắc làm trước.
- *  - Tiết học chưa có giờ => không đoán, không đề xuất.
+ *  - Tiết học chưa có giờ => không đoán: bỏ qua NGÀY có buổi học đó (không kiểm tra được trùng lịch),
+ *    các ngày khác vẫn xếp bình thường; mọi ngày đều thiếu dữ liệu => MISSING_PERIOD_TIMES.
  * Tầng Model: đọc/ghi MySQL và quy tắc nghiệp vụ, KHÔNG chứa req, res. KHÔNG dùng AI.
  */
 import prisma from '../config/database.js';
@@ -126,6 +127,7 @@ async function suggest(userId, taskId, input, { now = new Date(), classPeriods }
     excluded: [],
     earlierDeadlines: [],
     existingSessions: await existingSessions(task.id),
+    blockedDates: [],
     rules: describeRules({ deadline, windowStart, windowEnd, perDay }),
     notes: [],
   };
@@ -142,13 +144,18 @@ async function suggest(userId, taskId, input, { now = new Date(), classPeriods }
   }
 
   const calendar = await FreeTimeModel.loadCalendar(userId, today, lastDay, { classPeriods, excludeTaskIds: [task.id] });
-  if (calendar.missingPeriods.length) {
-    result.status = 'MISSING_PERIOD_TIMES';
-    result.notes.push(
-      `Có buổi học dùng tiết ${calendar.missingPeriods.join(', ')} nhưng tiết này chưa có giờ bắt đầu/kết thúc. ` +
-        'UniVerse không đoán giờ học từ số tiết nên chưa thể tìm giờ trống. Quản trị viên nhập giờ tại Quản trị → Cấu hình tiết học.'
-    );
-    return result;
+  const blocked = new Set(calendar.missingDates);
+  result.blockedDates = calendar.missingDates;
+  if (blocked.size) {
+    let searchDays = 0;
+    for (let date = today; date <= lastDay; date = addDays(date, 1)) searchDays++;
+    // Mọi ngày tìm được đều có buổi học chưa xác định giờ => không đề xuất gì, chỉ giải thích
+    if (blocked.size >= searchDays) {
+      result.status = 'MISSING_PERIOD_TIMES';
+      result.notes.push(FreeTimeModel.missingTimesNote(calendar.missingPeriods, 'chưa thể tìm giờ trống'));
+      return result;
+    }
+    result.notes.push(FreeTimeModel.blockedDatesNote(calendar.missingDates, calendar.missingPeriods));
   }
   if (!calendar.meetingCount) result.notes.push('Không có buổi học nào trong khoảng này trên UniSchedule – chỉ tránh các phiên đã xếp giờ.');
   result.earlierDeadlines = await earlierDeadlines(userId, task, deadline || vnDateTime(addDays(lastDay, 1), 0), now);
@@ -160,6 +167,7 @@ async function suggest(userId, taskId, input, { now = new Date(), classPeriods }
   let remaining = totalMinutes;
 
   for (let date = today; date <= lastDay && remaining > 0; date = addDays(date, 1)) {
+    if (blocked.has(date)) continue; // không biết giờ học ngày này => không đề xuất phiên có nguy cơ trùng
     const earliest = date === nowParts.date ? nowParts.minutes + FreeTimeModel.LEAD_MIN : 0;
     let endLimit = windowEndMin;
     if (deadlineParts && date === deadlineParts.date) endLimit = Math.min(endLimit, deadlineParts.minutes);
@@ -222,8 +230,10 @@ function checkSessionTimes(sessions, deadline, now) {
     const minutes = (session.end - session.start) / MS_PER_MINUTE;
     if (minutes < MIN_SESSION || minutes > MAX_SESSION) throw unprocessable(`${label}: mỗi phiên dài từ ${MIN_SESSION} đến ${MAX_SESSION} phút`);
     if (session.start <= now) throw unprocessable(`${label}: giờ bắt đầu đã qua`);
+    const startDate = toVnParts(session.start).date;
     const endParts = toVnParts(session.end);
-    const sameDay = toVnParts(session.start).date === endParts.date || endParts.minutes === 0; // kết thúc đúng 24:00 vẫn tính cùng ngày
+    // Kết thúc đúng 00:00 hôm sau (= 24:00) vẫn tính cùng ngày
+    const sameDay = startDate === endParts.date || (endParts.minutes === 0 && endParts.date === addDays(startDate, 1));
     if (!sameDay) throw unprocessable(`${label}: phiên phải nằm trong một ngày`);
     if (deadline && session.end > deadline) throw unprocessable(`${label}: kết thúc sau hạn chót của công việc`);
     if (index > 0 && session.start < sorted[index - 1].end) throw unprocessable(`${label}: chồng giờ với phiên trước`);

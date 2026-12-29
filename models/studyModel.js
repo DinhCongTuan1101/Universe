@@ -361,7 +361,9 @@ function defaultDescription(topic, set) {
  * Tạo các task ôn người dùng đã chọn. Không tạo trùng: nếu đã có task ôn CÒN MỞ cho cùng
  * bộ câu hỏi + chủ đề (hoặc mục bị lặp trong cùng yêu cầu) thì bỏ qua và báo lại.
  * @param {Array} items  [{ quizSetId, topic, title?, description?, priority?, startAt?, dueAt?, remindAt? }]
- * @returns {Promise<{ created: Array, skipped: Array }>}
+ * Mục đã chọn xếp lịch (startAt) được kiểm tra lại khung giờ trên dữ liệu mới nhất; không còn trống => bỏ qua kèm lý do
+ * (KHÔNG lưu thành task thiếu giờ).
+ * @returns {Promise<{ created: Array, skipped: Array, summary: { scheduled, unscheduled, skipped } }>}
  */
 async function createReviewTasks(userId, items) {
   const now = new Date();
@@ -408,7 +410,8 @@ async function createReviewTasks(userId, items) {
         }
       }
       sortOrder++;
-      const task = await tx.task.create({ data: reviewTaskData(userId, item, sortOrder), select: REVIEW_TASK_SELECT });
+      const { plan, ...fields } = item; // plan chỉ để kiểm tra, không lưu
+      const task = await tx.task.create({ data: reviewTaskData(userId, fields, sortOrder), select: REVIEW_TASK_SELECT });
       openTasks.set(duplicateKey, task); // mục lặp lại trong cùng yêu cầu cũng bị bỏ qua
       created.push(task);
     }
@@ -417,7 +420,9 @@ async function createReviewTasks(userId, items) {
   for (const task of created) {
     await ActivityModel.log(userId, 'task.create', `Tạo task ôn "${task.title}"`, { entityType: 'TASK', entityId: task.id });
   }
-  return { created, skipped };
+  // Đếm chính xác để giao diện báo "x đã xếp giờ, y chưa xếp giờ, z bị bỏ qua"
+  const scheduled = created.filter((task) => task.startAt && task.dueAt).length;
+  return { created, skipped, summary: { scheduled, unscheduled: created.length - scheduled, skipped: skipped.length } };
 }
 
 // ---------------------------------------------------------------- Đo tiến bộ (D)
@@ -869,7 +874,7 @@ function missingDataNotes(user, review, setup) {
     const isAdmin = user.role === 'ADMIN';
     notes.push({
       kind: 'period-times',
-      text: `Tiết ${setup.missingPeriods.join(', ')} chưa có giờ bắt đầu/kết thúc – chưa thể tự xếp phiên ôn vào giờ trống (vẫn tạo task ôn có hạn chót được).`,
+      text: `Tiết ${setup.missingPeriods.join(', ')} chưa có giờ bắt đầu/kết thúc – không tự xếp phiên ôn vào những ngày có buổi học dùng tiết này (các ngày khác vẫn tìm được giờ trống; vẫn tạo task ôn chưa xếp giờ được).`,
       href: isAdmin ? '/admin' : null,
       action: isAdmin ? 'Cấu hình tiết học' : null,
     });

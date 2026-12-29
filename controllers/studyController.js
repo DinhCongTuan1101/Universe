@@ -17,8 +17,9 @@ export const getReviewSuggestions = async (req, res) => {
 // POST /api/v1/study/review-tasks – lưu các task ôn người dùng đã chọn (không tạo trùng)
 export const createReviewTasks = async (req, res) => {
   const result = await StudyModel.createReviewTasks(req.user.id, req.body.items);
-  let message = `Đã tạo ${result.created.length} task ôn`;
-  if (result.skipped.length) message += `, bỏ qua ${result.skipped.length} mục`;
+  const { scheduled, unscheduled, skipped } = result.summary;
+  let message = `Đã tạo ${result.created.length} task ôn (${scheduled} đã xếp giờ, ${unscheduled} chưa xếp giờ)`;
+  if (skipped) message += `, bỏ qua ${skipped} mục`;
   res.status(201).json({ success: true, message, data: result });
 };
 

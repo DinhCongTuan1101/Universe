@@ -6,6 +6,7 @@ import { toast, showError, modal, confirmDialog, drawer, menu, emptyState, error
 import { PRIORITY, STATUS, dueLabel, toLocalInput, fromLocalInput, fmtDateTime, fmtTime, isoDate, startOfWeek, addDays, DAY_SHORT, fmtDate, periodLabel } from '../core/format.js';
 import { renderMarkdown } from '../core/markdown.js';
 import { openWorkSessionDialog } from './task-schedule.js';
+import { REVIEW_SESSION_DEFAULTS } from './study-review.js';
 
 export function mount(container) {
   const q = query();
@@ -349,7 +350,7 @@ export function mount(container) {
               'div',
               { class: 'row wrap' },
               // Công việc còn mở, chưa phải một phiên đã xếp giờ => chia thành các phiên làm trước hạn chót
-              t.status !== 'DONE' && !t.startAt ? btn('Xếp lịch làm', { icon: 'calendar', size: 'sm', variant: 'soft', onClick: () => openWorkSessionDialog(t, { onSaved: () => (d.close(), load(), openTask(t)) }) }) : null,
+              t.status !== 'DONE' && !t.startAt ? btn(t.reviewTopic ? 'Xếp giờ ôn' : 'Xếp lịch làm', { icon: 'calendar', size: 'sm', variant: 'soft', onClick: () => openSessionDialog(t, d) }) : null,
               // Phiên đã xếp giờ: xem trên UniSchedule hoặc bỏ lịch (giữ giờ kết thúc làm hạn chót)
               t.startAt && t.dueAt ? h('a', { class: 'btn sm soft', href: `/schedule?view=week&date=${isoDate(new Date(t.startAt))}`, onclick: () => d.close() }, icon('calendar'), 'Xem trên UniSchedule') : null,
               t.startAt ? btn('Bỏ lịch phiên', { icon: 'x', size: 'sm', onClick: (e) => unschedule(e, t, d) }) : null,
@@ -368,17 +369,38 @@ export function mount(container) {
         !group ? btn('Sửa', { icon: 'edit', size: 'sm', onClick: () => (d.close(), editor(t)) }) : null,
       ],
     });
-    if (schedule && !group && t.status !== 'DONE' && !t.startAt) openWorkSessionDialog(t, { onSaved: () => (d.close(), load(), openTask(t)) });
+    if (schedule && !group && t.status !== 'DONE' && !t.startAt) openSessionDialog(t, d);
   }
 
-  /** Bỏ lịch phiên: xóa giờ bắt đầu, giờ kết thúc cũ trở thành hạn chót; phiên biến khỏi UniSchedule */
+  /** Xếp lịch làm (task ôn: "Xếp giờ ôn" – mặc định 1 phiên 60 phút). Phiên là việc con, task giữ nguyên hạn chót. */
+  function openSessionDialog(t, d) {
+    const options = t.reviewTopic ? { title: `Xếp giờ ôn: ${t.title}`, defaults: REVIEW_SESSION_DEFAULTS } : {};
+    openWorkSessionDialog(t, { ...options, onSaved: () => (d.close(), load(), openTask(t)) });
+  }
+
+  /**
+   * Bỏ lịch phiên.
+   *  - Phiên con (tạo từ "Xếp lịch làm" / "Xếp giờ ôn"): xóa phiên; công việc gốc giữ nguyên hạn chót và
+   *    (nếu là task ôn chưa xong, không còn phiên nào khác) quay lại "Task ôn chưa xếp giờ" trên UniSchedule.
+   *  - Task tự là một phiên: xóa giờ bắt đầu, giờ kết thúc cũ trở thành hạn chót.
+   */
   async function unschedule(e, t, d) {
-    const ok = await confirmDialog({ title: 'Bỏ lịch phiên này?', message: `"${t.title}" sẽ không còn hiện trên UniSchedule. Giờ kết thúc ${fmtDateTime(t.dueAt)} được giữ làm hạn chót.`, confirmText: 'Bỏ lịch' });
+    const isChildSession = Boolean(t.parentId);
+    const message = isChildSession
+      ? `Phiên "${t.title}" sẽ bị xóa khỏi lịch (vào Thùng rác). Công việc gốc giữ nguyên hạn chót; nếu không còn phiên nào khác, task ôn sẽ quay lại danh sách chờ xếp giờ.`
+      : `"${t.title}" sẽ không còn hiện trên UniSchedule. Giờ kết thúc ${fmtDateTime(t.dueAt)} được giữ làm hạn chót.`;
+    const ok = await confirmDialog({ title: 'Bỏ lịch phiên này?', message, confirmText: 'Bỏ lịch' });
     if (!ok) return;
     await withLoading(e.currentTarget, async () => {
       try {
-        await api.patch(`/tasks/${t.id}`, { startAt: null });
+        if (isChildSession) await api.del(`/tasks/${t.id}`);
+        else await api.patch(`/tasks/${t.id}`, { startAt: null });
         toast('Đã bỏ lịch phiên');
+        if (isChildSession) {
+          d.close();
+          load();
+          return openTask({ id: t.parentId });
+        }
         d.close();
         load();
         openTask(t);

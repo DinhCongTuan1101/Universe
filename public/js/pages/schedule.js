@@ -1,14 +1,18 @@
-import { h, icon, btn } from '../core/dom.js';
+import { h, icon, btn, append } from '../core/dom.js';
 import { api } from '../core/api.js';
 import { navigate, query, setQuery } from '../core/router.js';
 import { toast, showError, modal, confirmDialog, drawer, emptyState, errorState, skeleton, select, field, withLoading } from '../core/ui.js';
-import { isoDate, parseIsoDate, addDays, startOfWeek, isoWeekday, fmtDate, DAY_NAMES, DAY_SHORT, periodLabel, periodTime, PRIORITY, STATUS, fromLocalInput } from '../core/format.js';
+import { isoDate, parseIsoDate, addDays, startOfWeek, isoWeekday, fmtDate, fmtDateTime, DAY_NAMES, DAY_SHORT, periodLabel, periodTime, PRIORITY, STATUS, fromLocalInput } from '../core/format.js';
+import { scheduleReviewTask } from './study-review.js';
 
 import { saveWithConflictCheck } from './schedule-conflict.js';
 import { confirmAndDeleteMeeting } from './schedule-meeting-delete.js';
 
 // Phiên task đã xếp giờ (từ UniTask) – vẽ khác buổi học: viền nét đứt, biểu tượng task, ghi giờ + trạng thái
 const TASK_KIND_LABELS = { review: 'Phiên ôn', work: 'Phiên làm', task: 'Việc đã xếp giờ' };
+const TASK_KIND_ICONS = { review: 'target', work: 'clock', task: 'task' };
+// Khu vực "Task ôn chưa xếp giờ": nhớ trạng thái thu gọn trong lúc dùng trang (không lưu vào trình duyệt)
+let unscheduledOpen = true;
 const toMinutes = (text) => {
   const [hours, minutes] = String(text || '').split(':').map(Number);
   return Number.isFinite(hours) && Number.isFinite(minutes) ? hours * 60 + minutes : null;
@@ -16,14 +20,16 @@ const toMinutes = (text) => {
 /** Mở đúng task trong UniTask */
 const openTaskPage = (t) => navigate(`/tasks?open=${t.id}`);
 function taskTitle(t) {
-  return `${TASK_KIND_LABELS[t.kind]}: ${t.title} – ${t.startTime}–${t.endTime} – ${STATUS[t.status]?.label || t.status}${t.subject ? ` – ${t.subject.name}` : ''}`;
+  return `${TASK_KIND_LABELS[t.kind]}: ${t.title}${t.reviewTopic ? ` (chủ đề ${t.reviewTopic})` : ''} – ${t.startTime}–${t.endTime} – ${STATUS[t.status]?.label || t.status}${t.subject ? ` – ${t.subject.name}` : ''}`;
 }
+/** Nhãn loại phiên trên khối lịch: biểu tượng + chữ ngắn để phân biệt phiên ôn, phiên làm, buổi học */
+const kindTag = (t) => h('span', { class: `ev-kind kind-${t.kind}` }, icon(TASK_KIND_ICONS[t.kind] || 'task', { size: 10 }), t.kind === 'review' ? 'Ôn' : t.kind === 'work' ? 'Làm' : 'Việc');
 /** Khối phiên task trên lịch tuần (style: vị trí trong lưới, nếu có) */
 function weekTaskBlock(t, style = {}) {
   return h(
     'button',
-    { class: `wg-event wg-task ${t.status === 'DONE' ? 'done' : ''}`, style: { '--c': t.subject?.color || 'var(--primary)', ...style }, title: taskTitle(t), onclick: () => openTaskPage(t), 'data-task-id': t.id },
-    h('div', { class: 'ev-title' }, icon(t.kind === 'review' ? 'target' : 'task', { size: 11 }), ` ${t.title}`),
+    { class: `wg-event wg-task kind-${t.kind} ${t.status === 'DONE' ? 'done' : ''}`, style: { '--c': t.subject?.color || 'var(--primary)', ...style }, title: taskTitle(t), onclick: () => openTaskPage(t), 'data-task-id': t.id, 'data-kind': t.kind },
+    h('div', { class: 'ev-title' }, kindTag(t), ` ${t.title}`),
     h('div', { class: 'ev-meta' }, `${t.startTime}–${t.endTime} · ${STATUS[t.status]?.label || t.status}`),
     t.crossesMidnight ? h('div', { class: 'ev-flag' }, icon('alert', { size: 11 }), ' Phiên qua nửa đêm – mở task để sửa giờ') : null
   );
@@ -34,7 +40,14 @@ function scheduleLegend(taskCount) {
   return h(
     'div',
     {},
-    h('div', { class: 'row wrap tiny muted schedule-legend' }, h('span', { class: 'legend-meeting' }, 'Buổi học'), h('span', { class: 'legend-task' }, `Phiên ôn / việc đã xếp giờ (${taskCount}) – bấm để mở trong UniTask`), h('span', {}, 'Giờ theo múi giờ Việt Nam (UTC+7).')),
+    h(
+      'div',
+      { class: 'row wrap tiny muted schedule-legend' },
+      h('span', { class: 'legend-meeting' }, 'Buổi học'),
+      h('span', { class: 'legend-task legend-review' }, icon('target', { size: 11 }), ' Phiên ôn'),
+      h('span', { class: 'legend-task' }, icon('clock', { size: 11 }), ' Phiên làm / việc đã xếp giờ'),
+      h('span', {}, `${taskCount} phiên – bấm để mở trong UniTask. Giờ theo múi giờ Việt Nam (UTC+7).`)
+    ),
     otherZone ? h('div', { class: 'alert warning mt-8' }, icon('alert'), h('div', { class: 'small' }, 'Máy của bạn đang đặt múi giờ khác Việt Nam: UniSchedule hiển thị giờ Việt Nam, còn ô nhập giờ trong UniTask dùng giờ của máy. Hãy đặt múi giờ Asia/Ho_Chi_Minh để tránh lệch giờ.')) : null
   );
 }
@@ -53,6 +66,7 @@ export function mount(container) {
     periods: [],
     meetings: [],
     tasks: [], // phiên task đã xếp giờ (GET /schedules/task-sessions)
+    unscheduled: { items: [], total: 0 }, // task ôn chưa xếp giờ (GET /schedules/unscheduled-reviews)
     conflicts: [],
   };
 
@@ -148,22 +162,31 @@ export function mount(container) {
     rangeLabel.textContent = month ? `Tháng ${month.getMonth() + 1}/${month.getFullYear()}` : `${fmtDate(isoDate(from))} – ${fmtDate(isoDate(to))}`;
     try {
       const params = { from: isoDate(from), to: isoDate(to), semesterId: state.semesterId, subjectId: state.subjectId };
-      const [meetings, conflicts, tasks] = await Promise.all([api.get('/schedules/meetings', params), api.get('/schedules/conflicts', { from: params.from, to: params.to, semesterId: state.semesterId }), api.get('/schedules/task-sessions', params)]);
+      const [meetings, conflicts, tasks, unscheduled] = await Promise.all([
+        api.get('/schedules/meetings', params),
+        api.get('/schedules/conflicts', { from: params.from, to: params.to, semesterId: state.semesterId }),
+        api.get('/schedules/task-sessions', params),
+        api.get('/schedules/unscheduled-reviews', { semesterId: state.semesterId, subjectId: state.subjectId }),
+      ]);
       state.meetings = meetings;
       state.conflicts = conflicts;
       state.tasks = tasks;
+      state.unscheduled = unscheduled;
       conflictBadge.hidden = !conflicts.length;
       conflictBadge.replaceChildren(icon('alert'), `${conflicts.length} xung đột`);
       // Chưa có môn học nhưng đã có phiên task => vẫn vẽ lịch để thấy các phiên
       if (!state.subjects.length && !tasks.length) {
-        body.replaceChildren(
+        // Task ôn chưa xếp giờ vẫn hiện dù chưa nhập thời khóa biểu
+        body.replaceChildren();
+        append(body, [
+          unscheduled.total ? unscheduledPanel() : null,
           emptyState({
             icon: 'calendar',
             title: 'Chưa có môn học nào',
             text: 'Nhập thời khóa biểu từ file Excel hoặc thêm môn học thủ công.',
             action: h('div', { class: 'row' }, btn('Nhập thời khóa biểu', { icon: 'upload', variant: 'primary', onClick: () => navigate('/schedule/import') }), btn('Thêm thủ công', { icon: 'plus', onClick: () => subjectEditor() })),
-          })
-        );
+          }),
+        ]);
         return;
       }
       body.replaceChildren(state.view === 'month' ? renderMonth(from, month) : renderWeek(from));
@@ -173,6 +196,52 @@ export function mount(container) {
   }
 
   const conflictIds = () => new Set(state.conflicts.flatMap((c) => [c.a.id, c.b.id]));
+
+  // ---------------------------------------------------------------- Task ôn chưa xếp giờ (Tuần + Tháng)
+  /** Sau khi xếp giờ thành công: tải lại và chuyển tới tuần chứa phiên đầu tiên (nếu đang xem tuần khác) */
+  function afterScheduled(_result, first) {
+    if (first) {
+      const vnDate = new Date(new Date(first.startAt).getTime() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+      state.date = parseIsoDate(vnDate);
+      if (state.view !== 'week') return setView('week');
+      sync();
+    }
+    loadMeetings();
+  }
+
+  function unscheduledPanel() {
+    const { items, total } = state.unscheduled;
+    const filtered = state.semesterId || state.subjectId;
+    const row = (t) =>
+      h(
+        'div',
+        { class: 'unscheduled-item', style: { '--c': t.subject?.color || 'var(--primary)' }, 'data-task-id': t.id },
+        h(
+          'div',
+          { class: 'grow' },
+          h('div', { class: 'small bold' }, t.title),
+          h(
+            'div',
+            { class: 'row wrap tiny mt-8', style: { gap: '6px' } },
+            h('span', { class: 'badge violet' }, icon('target', { size: 11 }), ` Ôn: ${t.reviewTopic}`),
+            t.subject ? h('span', { class: 'badge subject-badge' }, h('span', { class: 'dot' }), t.subject.name) : null,
+            h('span', { class: `badge ${PRIORITY[t.priority]?.tone || ''}` }, PRIORITY[t.priority]?.label || t.priority),
+            t.dueAt ? h('span', { class: `badge ${t.overdue ? 'danger' : ''}` }, icon('clock', { size: 11 }), ` ${t.overdue ? 'Quá hạn' : 'Hạn'} ${fmtDateTime(t.dueAt)}`) : h('span', { class: 'muted' }, 'Không có hạn chót'),
+            t.pastSessions ? h('span', { class: 'muted' }, `${t.pastSessions} phiên cũ đã qua – cần xếp lại`) : null
+          )
+        ),
+        h('div', { class: 'row', style: { gap: '6px' } }, btn('Xếp giờ ôn', { size: 'xs', variant: 'primary', icon: 'calendar', onClick: () => scheduleReviewTask(t, { onSaved: afterScheduled }) }), btn('Mở task', { size: 'xs', onClick: () => openTaskPage(t) }))
+      );
+    const details = h(
+      'details',
+      { class: 'card card-pad unscheduled-reviews', open: unscheduledOpen, ontoggle: (e) => (unscheduledOpen = e.currentTarget.open) },
+      h('summary', { class: 'row' }, icon('target', { size: 16 }), h('span', { class: 'bold' }, 'Task ôn chưa xếp giờ'), h('span', { class: `badge ${total ? 'warning' : ''}`, 'aria-label': `${total} task đang chờ xếp giờ` }, total), h('span', { class: 'tiny muted grow' }, 'Từ kết quả UniQuiz – chưa có giờ trên lịch')),
+      total
+        ? h('div', { class: 'unscheduled-list mt-8' }, items.map(row))
+        : h('p', { class: 'small muted mt-8' }, filtered ? 'Không có task ôn chưa xếp giờ khớp bộ lọc học kỳ / môn học.' : 'Không có task ôn nào đang chờ xếp giờ.')
+    );
+    return details;
+  }
 
   // ---------------------------------------------------------------- Week view
   function renderWeek(start) {
@@ -273,6 +342,7 @@ export function mount(container) {
       'div',
       { class: 'col gap-12' },
       scheduleLegend(state.tasks.length),
+      unscheduledPanel(),
       !state.subjects.length ? h('div', { class: 'alert info' }, icon('info'), h('div', {}, 'Chưa có thời khóa biểu – lịch chỉ hiện các phiên task đã xếp giờ. ', h('a', { href: '/schedule/import' }, 'Nhập thời khóa biểu'))) : null,
       h('div', { class: 'card', style: { overflow: 'auto' } }, grid),
       !hasTimes ? h('div', { class: 'alert info' }, icon('info'), h('div', {}, 'Chưa có bảng giờ học chính thức – lịch đang hiển thị theo ', h('b', {}, 'số tiết'), '. Quản trị viên có thể cấu hình giờ bắt đầu/kết thúc từng tiết trong trang Quản trị.')) : null
@@ -294,11 +364,12 @@ export function mount(container) {
       tasksByDate.get(t.date).push(t);
     }
     const monthTask = (t) =>
-      h('button', { class: `mg-ev mg-task ${t.status === 'DONE' ? 'done' : ''}`, style: { '--c': t.subject?.color || 'var(--primary)' }, onclick: () => openTaskPage(t), title: taskTitle(t), 'data-task-id': t.id }, h('span', { class: 'truncate' }, `${t.startTime} ${t.title}`));
+      h('button', { class: `mg-ev mg-task kind-${t.kind} ${t.status === 'DONE' ? 'done' : ''}`, style: { '--c': t.subject?.color || 'var(--primary)' }, onclick: () => openTaskPage(t), title: taskTitle(t), 'data-task-id': t.id, 'data-kind': t.kind }, icon(TASK_KIND_ICONS[t.kind] || 'task', { size: 10 }), h('span', { class: 'truncate' }, ` ${t.startTime} ${t.title}`));
     return h(
       'div',
       { class: 'col gap-12' },
       scheduleLegend(state.tasks.length),
+      unscheduledPanel(),
       h(
       'div',
       { class: 'card month-grid' },

@@ -441,6 +441,7 @@ async function listTaskSessions(userId, { from, to, semesterId, subjectId }) {
       parentId: true,
       groupId: true,
       reviewTopic: true,
+      parent: { select: { reviewTopic: true } }, // phiên con của task ôn vẫn là phiên ôn
       subject: subjectSelect,
       classMeeting: { select: { subject: subjectSelect } },
     },
@@ -455,8 +456,12 @@ async function listTaskSessions(userId, { from, to, semesterId, subjectId }) {
     if (semesterId && subject && subject.semesterId !== semesterId) continue;
     const start = toVnParts(task.startAt);
     const end = toVnParts(task.dueAt);
+    // Kết thúc đúng 00:00 hôm sau = 24:00 cùng ngày (không phải phiên qua nửa đêm)
+    const endsAtMidnight = end.minutes === 0 && end.date === addDays(start.date, 1);
+    const endMinutes = endsAtMidnight ? 24 * 60 : end.minutes;
+    const reviewTopic = task.reviewTopic || task.parent?.reviewTopic || null;
     let kind = "task";
-    if (task.reviewTopic) kind = "review";
+    if (reviewTopic) kind = "review";
     else if (task.parentId) kind = "work";
     sessions.push({
       id: task.id,
@@ -464,20 +469,80 @@ async function listTaskSessions(userId, { from, to, semesterId, subjectId }) {
       status: task.status,
       priority: task.priority,
       kind,
+      reviewTopic,
+      parentId: task.parentId,
       isGroup: task.groupId !== null,
       startAt: task.startAt,
       dueAt: task.dueAt,
       date: start.date,
       startTime: minutesToTime(start.minutes),
-      endTime: minutesToTime(end.minutes),
+      endTime: minutesToTime(endMinutes),
       startMinutes: start.minutes,
-      endMinutes: end.minutes,
+      endMinutes,
       // Phiên cũ qua nửa đêm (tạo trước khi có kiểm tra) => giao diện báo rõ thay vì vẽ sai
-      crossesMidnight: start.date !== end.date,
+      crossesMidnight: start.date !== end.date && !endsAtMidnight,
       subject: subject ? { id: subject.id, name: subject.name, color: subject.color } : null,
     });
   }
   return sessions;
+}
+
+/**
+ * Task ôn CÁ NHÂN chưa xếp giờ – khu vực "Task ôn chưa xếp giờ" trên UniSchedule (cả chế độ Tuần và Tháng).
+ * Gồm task ôn chưa có startAt (không có hạn chót hoặc chỉ có hạn chót), còn mở, chưa xóa, của chính người dùng.
+ * Task ôn đã có phiên con hợp lệ (chưa xóa, có giờ, đã hoàn thành hoặc chưa kết thúc) => đã nằm trên lịch, không hiện trùng.
+ * Mọi phiên con đều bị bỏ lịch / đã qua mà chưa làm => task quay lại danh sách chờ.
+ * Không phụ thuộc thời khóa biểu: người dùng chưa nhập TKB vẫn thấy danh sách.
+ * Lọc giống listTaskSessions: học kỳ chỉ ẩn task gắn môn của học kỳ KHÁC; môn học => chỉ task đúng môn.
+ */
+async function listUnscheduledReviews(userId, { semesterId, subjectId } = {}, { now = new Date() } = {}) {
+  const rows = await prisma.task.findMany({
+    where: {
+      userId,
+      groupId: null,
+      parentId: null,
+      deletedAt: null,
+      status: { not: "DONE" },
+      reviewTopic: { not: null },
+      startAt: null,
+      subtasks: { none: { deletedAt: null, startAt: { not: null }, OR: [{ status: "DONE" }, { dueAt: { gt: now } }] } },
+    },
+    orderBy: [{ dueAt: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }],
+    take: 200,
+    select: {
+      id: true,
+      title: true,
+      status: true,
+      priority: true,
+      dueAt: true,
+      reviewTopic: true,
+      createdAt: true,
+      subject: { select: { id: true, name: true, color: true, semesterId: true, deletedAt: true } },
+      quizSet: { select: { id: true, title: true, deletedAt: true } },
+      _count: { select: { subtasks: { where: { deletedAt: null, startAt: { not: null } } } } },
+    },
+  });
+
+  const items = [];
+  for (const task of rows) {
+    const subject = task.subject && !task.subject.deletedAt ? task.subject : null;
+    if (subjectId && subject?.id !== subjectId) continue;
+    if (semesterId && subject && subject.semesterId !== semesterId) continue;
+    items.push({
+      id: task.id,
+      title: task.title,
+      status: task.status,
+      priority: task.priority,
+      reviewTopic: task.reviewTopic,
+      dueAt: task.dueAt,
+      overdue: Boolean(task.dueAt && task.dueAt <= now),
+      // Đã từng có phiên nhưng tất cả đã qua mà chưa hoàn thành => cần xếp lại
+      pastSessions: task._count.subtasks,
+      subject: subject ? { id: subject.id, name: subject.name, color: subject.color } : null,
+      quizSet: task.quizSet && !task.quizSet.deletedAt ? { id: task.quizSet.id, title: task.quizSet.title } : null,
+    });
+  }
+  return { items, total: items.length };
 }
 
 async function getMeeting(userId, id) {
@@ -917,6 +982,7 @@ export const ScheduleModel = {
   deleteSubject,
   listMeetings,
   listTaskSessions,
+  listUnscheduledReviews,
   getMeeting,
   updateMeeting,
   deleteMeeting,

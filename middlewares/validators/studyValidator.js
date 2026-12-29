@@ -8,16 +8,29 @@ const toMinutes = (text) => Number(text.slice(0, 2)) * 60 + Number(text.slice(3,
 export const validateReviewSuggestions = validate({ query: z.object({ setId: optionalId }) });
 
 // Một task ôn người dùng đã chọn (và có thể đã chỉnh sửa) trong hộp thoại xem trước
-const reviewItem = z.object({
-  quizSetId: id,
-  topic: z.string().trim().min(1, 'Thiếu chủ đề').max(120),
-  title: z.string().trim().min(1).max(255).optional(),
-  description: optionalText(10000),
-  priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
-  startAt: optionalDateTime, // có => phiên ôn đã xếp giờ (dueAt là giờ kết thúc)
-  dueAt: optionalDateTime,
-  remindAt: optionalDateTime,
-});
+// plan: cách lên lịch người dùng đã chọn – SLOT (giờ trống theo lịch học), MANUAL (tự chọn giờ), NONE (chưa xếp giờ).
+// SLOT/MANUAL BẮT BUỘC có startAt + dueAt: không bao giờ âm thầm lưu task "đã chọn xếp lịch" mà thiếu giờ.
+// Không gửi plan => giữ hành vi cũ (có startAt thì là phiên đã xếp giờ).
+const reviewItem = z
+  .object({
+    quizSetId: id,
+    topic: z.string().trim().min(1, 'Thiếu chủ đề').max(120),
+    title: z.string().trim().min(1).max(255).optional(),
+    description: optionalText(10000),
+    priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
+    plan: z.enum(['SLOT', 'MANUAL', 'NONE']).optional(),
+    startAt: optionalDateTime, // có => phiên ôn đã xếp giờ (dueAt là giờ kết thúc)
+    dueAt: optionalDateTime,
+    remindAt: optionalDateTime,
+  })
+  .refine((item) => !['SLOT', 'MANUAL'].includes(item.plan) || (item.startAt && item.dueAt), {
+    message: 'Đã chọn xếp lịch nhưng chưa có giờ bắt đầu và kết thúc – chọn khung giờ hoặc chuyển sang "Chưa xếp giờ"',
+    path: ['startAt'],
+  })
+  .refine((item) => item.plan !== 'NONE' || !item.startAt, {
+    message: '"Chưa xếp giờ" không được kèm giờ bắt đầu',
+    path: ['startAt'],
+  });
 
 export const validateCreateReviewTasks = validate({
   body: z.object({ items: z.array(reviewItem).min(1, 'Chọn ít nhất 1 chủ đề').max(10) }),

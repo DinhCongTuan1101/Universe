@@ -8,7 +8,7 @@ import { AiModel } from './aiModel.js';
 import aiPrompts from '../utils/aiPrompts.js';
 import { notFound, badRequest, unprocessable } from '../utils/errors.js';
 import { fromDbDate, toDbDate, todayVN } from '../utils/dates.js';
-import { toVnParts } from '../utils/freeTime.js';
+import { addDays, toVnParts } from '../utils/freeTime.js';
 
 // Dữ liệu từ các bảng liên quan cần lấy kèm mỗi công việc
 const TASK_INCLUDE = {
@@ -129,7 +129,11 @@ const MAX_SESSION_MS = 4 * 60 * 60 * 1000;
 function checkSessionRange(startAt, dueAt) {
   if (!startAt) return;
   if (!dueAt || dueAt <= startAt) throw unprocessable('Phiên đã xếp giờ cần giờ kết thúc sau giờ bắt đầu');
-  if (toVnParts(startAt).date !== toVnParts(dueAt).date) {
+  const startDate = toVnParts(startAt).date;
+  const end = toVnParts(dueAt);
+  // Kết thúc đúng 00:00 hôm sau (= 24:00) vẫn là cùng ngày – giống quy tắc khi tìm giờ trống
+  const endsAtMidnight = end.minutes === 0 && end.date === addDays(startDate, 1);
+  if (startDate !== end.date && !endsAtMidnight) {
     throw unprocessable('Phiên phải kết thúc trong cùng ngày (UniVerse chưa hỗ trợ phiên qua nửa đêm). Hãy chia thành 2 phiên hoặc bỏ lịch để chỉ giữ hạn chót.');
   }
   if (dueAt - startAt > MAX_SESSION_MS) throw unprocessable('Một phiên dài tối đa 4 giờ – hãy chia thành nhiều phiên');

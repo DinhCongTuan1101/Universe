@@ -161,6 +161,113 @@
   border-right: 1px dashed var(--primary);
   border-bottom: 1px dashed var(--primary);
 }
+/* Phiên ôn (task ôn từ UniQuiz và phiên con của nó): nền sọc nhẹ + nhãn "Ôn" để khác phiên làm và buổi học */
+.wg-task.kind-review,
+.mg-task.kind-review {
+  border-style: dotted;
+  border-left-style: solid;
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c) 10%, var(--surface)) 0 6px, color-mix(in srgb, var(--c) 4%, var(--surface)) 6px 12px);
+}
+.ev-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  margin-right: 2px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  vertical-align: 1px;
+  color: var(--c);
+  background: color-mix(in srgb, var(--c) 16%, var(--surface));
+}
+.schedule-legend .legend-review::before {
+  border-style: dotted;
+  border-left-style: solid;
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--primary) 14%, var(--surface)) 0 3px, var(--surface) 3px 6px);
+}
+/* Khu vực "Task ôn chưa xếp giờ" (UniSchedule – Tuần và Tháng), thu gọn được */
+.unscheduled-reviews > summary {
+  cursor: pointer;
+  list-style: none;
+  gap: 8px;
+}
+.unscheduled-reviews > summary::-webkit-details-marker {
+  display: none;
+}
+.unscheduled-reviews > summary::after {
+  content: '▾';
+  color: var(--text-3);
+  transition: transform 0.15s var(--ease);
+}
+.unscheduled-reviews:not([open]) > summary::after {
+  transform: rotate(-90deg);
+}
+.unscheduled-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 8px;
+  max-height: 320px;
+  overflow: auto;
+}
+.unscheduled-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-strong);
+  border-left: 3px solid var(--c);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--c) 5%, var(--surface));
+}
+.subject-badge .dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: var(--c);
+}
+@media (max-width: 640px) {
+  .unscheduled-list {
+    grid-template-columns: 1fr;
+  }
+  .unscheduled-item {
+    flex-direction: column;
+  }
+}
+/* Hộp thoại "Tạo task ôn": 3 lựa chọn lên lịch */
+.review-plan {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.review-plan-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  cursor: pointer;
+}
+.review-plan-option > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+.review-plan-option:has(input:checked) {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+@media (max-width: 720px) {
+  .review-plan {
+    grid-template-columns: 1fr;
+  }
+}
 .month-grid {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));

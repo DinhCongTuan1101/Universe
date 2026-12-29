@@ -102,6 +102,11 @@ export const validateMeetingList = validate({
     .refine((query) => query.from <= query.to, { message: 'Khoảng ngày không hợp lệ' }),
 });
 
+// Task ôn chưa xếp giờ: không phụ thuộc khoảng ngày, chỉ lọc theo học kỳ / môn như lịch
+export const validateUnscheduledReviews = validate({
+  query: z.object({ semesterId: optionalId, subjectId: optionalId }),
+});
+
 export const validateUpdateMeeting = validate({
   params: idParams,
   body: z.object({

@@ -92,6 +92,12 @@ export const getTaskSessions = async (req, res) => {
   res.status(200).json({ success: true, message: 'Thành công', data: sessions });
 };
 
+// GET /api/v1/schedules/unscheduled-reviews – task ôn cá nhân chưa xếp giờ (khu vực chờ xếp giờ trên UniSchedule)
+export const getUnscheduledReviews = async (req, res) => {
+  const result = await ScheduleModel.listUnscheduledReviews(req.user.id, req.query);
+  res.status(200).json({ success: true, message: 'Thành công', data: result });
+};
+
 // GET /api/v1/schedules/meetings/:id
 export const getMeetingById = async (req, res) => {
   const meeting = await ScheduleModel.getMeeting(req.user.id, req.params.id);
